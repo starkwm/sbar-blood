@@ -12,6 +12,7 @@ This is a minimal version. It reads sbar's configuration format, but reports an 
 ## Usage
 
 ```sh
+blood pkg fetch
 make build
 ./sbar --config example/config.json
 ```
