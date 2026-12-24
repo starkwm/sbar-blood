@@ -1,0 +1,152 @@
+/// The bar's state, and what it does with requests, clicks and changes. Holds no open handles.
+namespace sbar
+
+pub struct App {
+    path: str
+    config: Configuration
+    config_error: Option<str> = .None
+    action_error: Option<str> = .None
+    values: Values = Values {}
+    generation: u32 = 0
+}
+
+pub fn App.new(path: str, front_application: str) -> App needs { Bar, std.sys.Fs } fails { ConfigError } {
+    let config = Configuration.decode(std.bytes.of_str(DEFAULT_CONFIG))?
+    let app = App { path: path.clone(), config, values: Values { front_application: front_application.clone() } }
+    app.reload()
+    app
+}
+
+/// Reads the configuration again. An invalid one leaves the current bar as it is; a missing one
+/// selects the default.
+pub fn App.reload(mut app: App) needs { Bar, std.sys.Fs } {
+    let loaded = try load_config(app.path, true)
+    match move loaded {
+        .Ok(config) => {
+            app.config_error = .None
+            app.config = move config
+            app.values.dates = format_dates(app.config)
+            app.render()
+        }
+        .Err(e) => { app.config_error = .Some(e.message.clone()) }
+    }
+}
+
+pub fn load_config(path: str, allow_missing: bool) -> Configuration needs { Bar, std.sys.Fs } fails { ConfigError } {
+    let data = try { std.sys.Fs.read(path)? } catch {
+        e => {
+            if !allow_missing || e.kind != .NotFound {
+                fail ConfigError { message: "${std.sys.IoKind.message(e.kind)}: $path" }
+            }
+            std.bytes.of_str(DEFAULT_CONFIG)
+        }
+    }
+    Configuration.decode(data)?
+}
+
+pub fn App.render(mut app: App) needs { Bar } {
+    app.generation = (app.generation + 1) % 1_000_000
+    let kept: Vec<u32> = []
+    let position: u64 = 0
+    for screen in Bar.screens() {
+        let shown = match app.config.bar.displays {
+            .All => true
+            .Main => position == 0
+            .Selected => app.config.bar.display_ids.contains(screen.id)
+        }
+        position += 1
+        if !shown { continue }
+        Bar.render(layout_panel(app.config, screen, app.values, app.generation))
+        kept.push(screen.id)
+    }
+    Bar.retain(kept)
+}
+
+pub fn App.has_clock(app: App) -> bool {
+    for item in app.config.items {
+        if item.enabled && item.kind == .Datetime { return true }
+    }
+    false
+}
+
+/// Redraws if a clock now reads differently.
+pub fn App.tick(mut app: App) needs { Bar } {
+    let dates = format_dates(app.config)
+    if dates == app.values.dates { return }
+    app.values.dates = move dates
+    app.render()
+}
+
+pub fn App.set_front_application(mut app: App, name: str) needs { Bar } {
+    if app.values.front_application == name { return }
+    app.values.front_application = name.clone()
+    app.render()
+}
+
+pub fn App.click(mut app: App, index: u64, generation: u32) needs { Bar, std.sys.Env, std.sys.Process } {
+    if generation != app.generation || index >= app.config.items.len() { return }
+    let .Some(action) = app.config.items[index].action.clone() else { return }
+    app.action_error = run_action(action)
+}
+
+/// Answers every command except `stop`, which the caller handles.
+pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.message.ControlResponse needs { Bar, std.sys.Fs } {
+    match request.command {
+        "reload" => {
+            app.reload()
+            match app.config_error {
+                .Some(message) => ipc.message.ControlResponse.failure(message)
+                .None => ipc.message.ControlResponse.success()
+            }
+        }
+        "query" => {
+            if request.arguments.is_empty() {
+                return ipc.message.ControlResponse.with_value(app.config.source.clone())
+            }
+            if request.arguments == ["diagnostics"] {
+                let out = std.json.object()
+                out.push("configurationPath", .Str { value: app.path.clone() })
+                out.push("configurationError", optional(app.config_error))
+                out.push("actionError", optional(app.action_error))
+                return ipc.message.ControlResponse.with_value(out.finish())
+            }
+            if request.arguments == ["displays"] {
+                let displays: Vec<std.json.Value> = []
+                for screen in Bar.screens() {
+                    let out = std.json.object()
+                    out.push("id", std.json.Value.from_u64(screen.id.to_u64()))
+                    out.push("name", .Str { value: screen.name.clone() })
+                    out.push("primary", .Bool { value: displays.is_empty() })
+                    displays.push(out.finish())
+                }
+                return ipc.message.ControlResponse.with_value(.List { items: displays.items })
+            }
+            ipc.message.ControlResponse.failure("Unknown query selector.")
+        }
+        _ => ipc.message.ControlResponse.failure("Unknown command.")
+    }
+}
+
+priv fn optional(text: Option<str>) -> std.json.Value {
+    match text {
+        .Some(value) => .Str { value: value.clone() }
+        .None => .Null
+    }
+}
+
+priv fn format_dates(config: Configuration) -> Vec<str> needs { Bar } {
+    let dates: Vec<str> = []
+    for item in config.items {
+        dates.push(if item.enabled && item.kind == .Datetime {
+            Bar.format_date(DateFormat {
+                format: item.format.clone()
+                date_style: item.date_style.clone()
+                time_style: item.time_style.clone()
+                time_zone: item.time_zone.clone()
+            })
+        } else {
+            ""
+        })
+    }
+    dates
+}

@@ -1,0 +1,87 @@
+/// Command-line parsing.
+namespace sbar
+
+pub const VERSION: str = "v0.0.1"
+
+pub const USAGE: str = """
+Usage: sbar [start] [--config PATH]
+       sbar validate [--config PATH]
+       sbar query [--diagnostics | --displays] [--socket PATH]
+       sbar reload [--socket PATH]
+       sbar stop [--socket PATH]
+       sbar --version
+"""
+
+@derive(Eq, Show)
+pub struct UsageError { pub message: str }
+
+@derive(Eq)
+pub enum Invocation {
+    Help
+    Version
+    Start { config: str }
+    Validate { config: str }
+    Send { request: ipc.message.ControlRequest, socket: str }
+}
+
+/// Parses the arguments after the program's name.
+pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.sys.Fs } fails { UsageError } {
+    let command = "start"
+    let at: u64 = 0
+    if arguments.len > 0 && !arguments[0].starts_with("-") {
+        command = arguments[0].clone()
+        at = 1
+    }
+    let known: Vec<str> = ["start", "validate", "query", "reload", "stop", "help"]
+    if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
+    if command == "help" { return .Help }
+
+    let takes_config = command == "start" || command == "validate"
+    let config: Option<str> = .None
+    let socket: Option<str> = .None
+    let selector: Option<str> = .None
+    while at < arguments.len {
+        let word = arguments[at].clone()
+        at += 1
+        if word == "--help" || word == "-h" { return .Help }
+        if word == "--version" { return .Version }
+        if command == "query" && (word == "--diagnostics" || word == "--displays") {
+            if selector.is_some() { fail UsageError { message: "Choose either --diagnostics or --displays." } }
+            selector = .Some(word[2..word.len()].clone())
+            continue
+        }
+
+        let name = if takes_config { "--config" } else { "--socket" }
+        let value = if word == name {
+            if at >= arguments.len { fail UsageError { message: "Missing value for '$name'." } }
+            at += 1
+            arguments[at - 1].clone()
+        } else if word.starts_with("$name=") {
+            word[name.len() + 1..word.len()].clone()
+        } else {
+            fail UsageError { message: "Unexpected argument '$word'." }
+        }
+        if value.is_empty() { fail UsageError { message: "The value for '$name' must not be empty." } }
+        if takes_config { config = .Some(expand_home(value)) } else { socket = .Some(expand_home(value)) }
+    }
+
+    match command {
+        "start" => .Start { config: config ?? default_config() }
+        "validate" => .Validate { config: config ?? default_config() }
+        _ => .Send {
+            request: ipc.message.ControlRequest {
+                command
+                arguments: if selector is .Some(name) { [name.clone()] } else { [] }
+            }
+            socket: socket ?? "${default_directory()}/control.sock"
+        }
+    }
+}
+
+priv fn default_directory() -> str needs { std.sys.Env } { expand_home("~/.config/sbar") }
+
+/// `config.jsonc` if it exists, otherwise `config.json`.
+priv fn default_config() -> str needs { std.sys.Env, std.sys.Fs } {
+    let commented = "${default_directory()}/config.jsonc"
+    if std.sys.Fs.exists(commented) ?? false { commented } else { "${default_directory()}/config.json" }
+}

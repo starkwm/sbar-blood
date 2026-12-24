@@ -1,0 +1,144 @@
+/// Connects the app to its events: the control socket, configuration changes, clicks and time.
+namespace sbar
+
+priv const TICK: u64 = 1
+priv const SOCKET: u64 = 2
+priv const RELOAD: u64 = 3
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const RELOAD_DELAY_NS: u64 = 100_000_000
+
+@derive(Eq, Show)
+pub struct DaemonError { pub message: str }
+
+/// Runs the bar until `stop`, SIGINT or SIGTERM.
+pub fn run_daemon(path: str) needs {
+    Bar, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
+    std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock,
+} fails { DaemonError } {
+    // Taking the socket first means a second bar exits before it draws anything.
+    let socket = try {
+        ipc.service.ControlSocket.open(ipc.server.Config {
+            path: std.path.join(std.path.parent(path) ?? ".", "control.sock")
+            service_name: "sbar"
+        })?
+    } catch { e => fail DaemonError { message: e.message() } }
+    defer ipc.service.ControlSocket.close(move socket)
+
+    let .Some(bar_fd) = Bar.start() else { fail DaemonError { message: "Could not start AppKit." } }
+    defer Bar.stop()
+    let l = try { macos.loop.MainLoop.open()? } catch { e => fail loop_error(e) }
+    defer macos.loop.MainLoop.close(move l)
+    let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        e => fail DaemonError { message: "Could not watch signals: ${std.sys.IoKind.message(e.kind)}" }
+    }
+    defer close_signals(move signals)
+    let watch = try { configuration.watcher.FileWatcher.open(path)? } catch {
+        configuration.watcher.Error.QueueFailed => fail DaemonError { message: "Could not watch the configuration." }
+    }
+    defer configuration.watcher.FileWatcher.close(move watch)
+    let watch_fd = configuration.watcher.FileWatcher.poll_fd(watch)
+
+    try {
+        macos.loop.MainLoop.watch(l, bar_fd)?
+        macos.loop.MainLoop.watch(l, watch_fd)?
+        if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) { macos.loop.MainLoop.watch(l, fd)? }
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) { macos.loop.MainLoop.watch(l, fd.raw_fd())? }
+    } catch { e => fail loop_error(e) }
+    try { macos.apps.Apps.observe(l)? } catch {
+        macos.apps.Error { .. } => fail DaemonError { message: "Could not observe applications." }
+    }
+
+    let front = match macos.apps.Apps.frontmost() {
+        .Some(app) => app.name.clone()
+        .None => ""
+    }
+    let app = try { App.new(path, front)? } catch { e => fail DaemonError { message: e.message.clone() } }
+    report(app)
+    schedule_tick(l)
+
+    while true {
+        // Draining before waiting also serves sources that have no descriptor in tests.
+        if !drain_socket(socket, mut app)? { break }
+        let interrupted = try { std.sys.Signals.try_recv(signals)?.is_some() } catch { std.sys.IoError { .. } => true }
+        if interrupted { break }
+        while Bar.next_event() is .Some(event) {
+            match event {
+                .Clicked { index, generation } => app.click(index, generation)
+                .ScreensChanged => app.render()
+            }
+        }
+        match ipc.service.ControlSocket.next_deadline_ns(socket) {
+            .Some(delay) => macos.loop.MainLoop.after(l, SOCKET, delay)
+            .None => macos.loop.MainLoop.cancel(l, SOCKET)
+        }
+
+        let next = try { macos.loop.MainLoop.next(l, .None)? } catch { e => fail loop_error(e) }
+        let .Some(event) = next else { break }
+        match event {
+            .App(.Activated(front)) => app.set_front_application(front.name)
+            .Timer(id) if id == TICK => {
+                app.tick()
+                schedule_tick(l)
+            }
+            .Timer(id) if id == RELOAD => {
+                configuration.watcher.FileWatcher.renew(watch)
+                app.reload()
+                report(app)
+            }
+            .Ready(fd) if fd == watch_fd => {
+                if configuration.watcher.FileWatcher.poll(watch) {
+                    macos.loop.MainLoop.after(l, RELOAD, RELOAD_DELAY_NS)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Answers waiting requests. Returns false once a `stop` reply has been sent.
+priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
+    Bar, ipc.service.ControlSocket, std.sys.Fs,
+} fails { DaemonError } {
+    let events = try { ipc.service.ControlSocket.poll(socket, .Some(0))? } catch {
+        e => fail DaemonError { message: e.message() }
+    }
+    for event in move events {
+        match move event {
+            .Request { id, request } => {
+                let stopping = request.command == "stop"
+                let response = if stopping { ipc.message.ControlResponse.success() } else { app.dispatch(request) }
+                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply {
+                    response
+                    after_flush: if stopping { .Stop } else { .None }
+                })
+            }
+            .InvalidRequest { id, error } => {
+                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply {
+                    response: ipc.message.ControlResponse.failure(error)
+                })
+            }
+            _ => {}
+        }
+    }
+    ipc.service.ControlSocket.is_running(socket)
+}
+
+/// Fires just after the next whole second, so clocks change on time.
+priv fn schedule_tick(l: macos.loop.Loop) needs { macos.loop.MainLoop, std.sys.Clock } {
+    let into = (std.sys.Clock.wall().ns % SECOND_NS.to_i64()).to_u64()
+    macos.loop.MainLoop.after(l, TICK, SECOND_NS - into)
+}
+
+priv fn report(app: App) needs { std.sys.Stdio } {
+    if app.config_error is .Some(message) { std.sys.Stdio.eprintln("sbar: $message") }
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move signals)? } catch {
+        e => std.sys.Stdio.eprintln("sbar: Could not stop watching signals: ${std.sys.IoKind.message(e.kind)}")
+    }
+}
+
+priv fn loop_error(e: macos.loop.Error) -> DaemonError {
+    DaemonError { message: "The main loop failed: $e" }
+}

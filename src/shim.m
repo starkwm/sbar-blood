@@ -1,0 +1,526 @@
+// AppKit panels, text and clicks for sbar. Every call runs on the main thread.
+// Structured values cross the boundary as UTF-8 JSON; see bar.blood for their shapes.
+#import <AppKit/AppKit.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+enum { EVENT_CLICK = 1, EVENT_SCREENS = 2 };
+
+static int ends[2] = {-1, -1};
+static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
+static CFRunLoopObserverRef observer;
+static id screenToken;
+
+static void post(int32_t kind, int32_t index, int32_t generation) {
+    int32_t packet[] = {kind, index, generation};
+    while (write(ends[1], packet, sizeof packet) < 0 && errno == EINTR) {}
+}
+
+static NSDictionary *parse(const uint8_t *bytes, size_t length) {
+    NSData *data = [NSData dataWithBytes:bytes length:length];
+    id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+static NSString *string(const uint8_t *bytes, size_t length) {
+    return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+}
+
+/// Copies `data` into `out`, or returns -1 when it does not fit.
+static int64_t emit(NSData *data, uint8_t *out, size_t capacity) {
+    if (!data || data.length > capacity) return -1;
+    memcpy(out, data.bytes, data.length);
+    return (int64_t)data.length;
+}
+
+static NSColor *color(NSString *hex, NSColor *fallback) {
+    if (hex.length != 7 && hex.length != 9) return fallback;
+    unsigned value = 0;
+    [[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&value];
+    if (hex.length == 7) value = value << 8 | 255;
+    return [NSColor colorWithSRGBRed:(value >> 24 & 255) / 255.0
+                               green:(value >> 16 & 255) / 255.0
+                                blue:(value >> 8 & 255) / 255.0
+                               alpha:(value & 255) / 255.0];
+}
+
+static NSFontWeight weight(NSString *name) {
+    if ([name isEqual:@"medium"]) return NSFontWeightMedium;
+    if ([name isEqual:@"semibold"]) return NSFontWeightSemibold;
+    if ([name isEqual:@"bold"]) return NSFontWeightBold;
+    return NSFontWeightRegular;
+}
+
+static NSFont *font(NSString *family, double size, NSString *weightName) {
+    if (family.length) {
+        // NSFontManager weights run from 0 to 15, where 5 is regular and 9 is bold.
+        NSInteger units = 5;
+        if ([weightName isEqual:@"medium"]) units = 6;
+        if ([weightName isEqual:@"semibold"]) units = 8;
+        if ([weightName isEqual:@"bold"]) units = 9;
+        NSFont *found = [NSFontManager.sharedFontManager fontWithFamily:family traits:0 weight:units size:size]
+            ?: [NSFont fontWithName:family size:size];
+        if (found) return found;
+    }
+    return [NSFont monospacedDigitSystemFontOfSize:size weight:weight(weightName)];
+}
+
+static NSAttributedString *styled(NSString *text, NSFont *face, NSColor *tint) {
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName : face,
+        NSForegroundColorAttributeName : tint,
+        NSParagraphStyleAttributeName : style,
+    }];
+}
+
+static NSAttributedString *label(NSDictionary *content, NSColor *tint) {
+    return styled(content[@"text"],
+        font(content[@"font_family"], [content[@"font_size"] doubleValue], content[@"font_weight"]), tint);
+}
+
+static NSAttributedString *glyph(NSDictionary *content, NSColor *tint) {
+    if (![content[@"symbol_font"] length]) return nil;
+    double size = [content[@"symbol_size"] doubleValue];
+    return styled(content[@"symbol"], font(content[@"symbol_font"], size, @"regular"), tint);
+}
+
+static NSImage *symbolImage(NSDictionary *content) {
+    if (![content[@"symbol"] length] || [content[@"symbol_font"] length]) return nil;
+    NSImage *image = [NSImage imageWithSystemSymbolName:content[@"symbol"] accessibilityDescription:nil];
+    return [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration
+        configurationWithPointSize:[content[@"symbol_size"] doubleValue]
+                            weight:weight(content[@"symbol_weight"])]];
+}
+
+static NSSize ceiled(NSSize size) { return NSMakeSize(ceil(size.width), ceil(size.height)); }
+
+static NSSize symbolSize(NSDictionary *content) {
+    NSAttributedString *text = glyph(content, NSColor.labelColor);
+    return text ? ceiled(text.size) : ceiled(symbolImage(content).size);
+}
+
+static NSRect rectOf(NSDictionary *value) {
+    return NSMakeRect([value[@"x"] doubleValue], [value[@"y"] doubleValue],
+        [value[@"width"] doubleValue], [value[@"height"] doubleValue]);
+}
+
+@interface SbarPanel : NSPanel
+@end
+
+@implementation SbarPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
+@end
+
+@class SbarView;
+
+@interface SbarElement : NSAccessibilityElement
+@property(weak) SbarView *view;
+@property NSDictionary *item;
+@end
+
+@interface SbarView : NSView
+@property(nonatomic) NSDictionary *panel;
+@property NSVisualEffectView *blur;
+@property NSInteger hovered, pressed;
+- (void)click:(NSDictionary *)item;
+@end
+
+@implementation SbarElement
+- (BOOL)accessibilityPerformPress {
+    if (![self.item[@"interactive"] boolValue]) return NO;
+    [self.view click:self.item];
+    return YES;
+}
+@end
+
+@implementation SbarView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+- (void)setPanel:(NSDictionary *)panel {
+    _panel = panel;
+    self.pressed = -1;
+    [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
+    NSMutableArray *elements = [NSMutableArray array];
+    for (NSDictionary *item in panel[@"items"]) {
+        if ([item[@"divider"] boolValue]) continue;
+        SbarElement *element = [SbarElement new];
+        element.view = self;
+        element.item = item;
+        element.accessibilityParent = self;
+        element.accessibilityRole =
+            [item[@"interactive"] boolValue] ? NSAccessibilityButtonRole : NSAccessibilityStaticTextRole;
+        element.accessibilityLabel = item[@"label"];
+        NSRect frame = rectOf(item[@"frame"]);
+        frame.origin.y = self.bounds.size.height - NSMaxY(frame);
+        element.accessibilityFrameInParentSpace = frame;
+        [elements addObject:element];
+    }
+    self.accessibilityChildren = elements;
+    self.needsDisplay = YES;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas.copy) [self removeTrackingArea:area];
+    NSTrackingAreaOptions options = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited
+        | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+}
+
+- (NSInteger)itemAt:(NSPoint)point {
+    NSArray *items = self.panel[@"items"];
+    for (NSUInteger i = 0; i < items.count; ++i) {
+        if ([items[i][@"interactive"] boolValue] && NSPointInRect(point, rectOf(items[i][@"frame"]))) return i;
+    }
+    return -1;
+}
+
+- (void)updateHover:(NSPoint)point {
+    NSInteger next = NSPointInRect(point, self.bounds) ? [self itemAt:point] : -1;
+    if (next == self.hovered) return;
+    self.hovered = next;
+    self.needsDisplay = YES;
+}
+
+- (NSPoint)pointOf:(NSEvent *)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHover:[self pointOf:event]]; }
+- (void)mouseEntered:(NSEvent *)event { [self updateHover:[self pointOf:event]]; }
+- (void)mouseExited:(NSEvent *)event { [self updateHover:NSMakePoint(-1, -1)]; }
+
+- (void)mouseDown:(NSEvent *)event {
+    self.pressed = [self itemAt:[self pointOf:event]];
+    self.needsDisplay = YES;
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    NSInteger released = [self itemAt:[self pointOf:event]];
+    if (released >= 0 && released == self.pressed) [self click:self.panel[@"items"][released]];
+    self.pressed = -1;
+    self.needsDisplay = YES;
+}
+
+- (void)click:(NSDictionary *)item {
+    post(EVENT_CLICK, [item[@"index"] intValue], [self.panel[@"generation"] intValue]);
+}
+
+- (void)drawSymbol:(NSDictionary *)content at:(NSPoint)origin size:(NSSize)size tint:(NSColor *)tint {
+    NSRect frame = {origin, size};
+    NSAttributedString *text = glyph(content, tint);
+    if (text) {
+        [text drawInRect:frame];
+        return;
+    }
+    NSImage *image = symbolImage(content);
+    if (!image) return;
+    NSImage *tinted = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect bounds) {
+        [image drawInRect:bounds];
+        [tint set];
+        NSRectFillUsingOperation(bounds, NSCompositingOperationSourceIn);
+        return YES;
+    }];
+    [tinted drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+              fraction:1 respectFlipped:YES hints:nil];
+}
+
+- (void)drawItem:(NSDictionary *)item hovering:(BOOL)hovering {
+    NSRect frame = rectOf(item[@"frame"]);
+    NSColor *tint = color(item[@"tint"], NSColor.labelColor);
+    if ([item[@"divider"] boolValue]) {
+        [[tint colorWithAlphaComponent:tint.alphaComponent * 0.3] set];
+        NSRectFillUsingOperation(rectOf(item[@"inner"]), NSCompositingOperationSourceOver);
+        return;
+    }
+    if (hovering) tint = color(item[@"hover_tint"], tint);
+
+    double radius = [item[@"radius"] doubleValue];
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:radius yRadius:radius];
+    NSColor *fill = color(item[@"background"], nil);
+    if (hovering) {
+        NSColor *hover = color(item[@"hover_background"], nil);
+        [(hover ?: fill) setFill];
+        if (hover || fill) [shape fill];
+        if (!hover) {
+            [[NSColor.labelColor colorWithAlphaComponent:0.08] setFill];
+            [shape fill];
+        }
+    } else if (fill) {
+        [fill setFill];
+        [shape fill];
+    }
+
+    NSDictionary *content = item[@"content"];
+    NSRect inner = rectOf(item[@"inner"]);
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(inner);
+    NSSize icon = symbolSize(content);
+    NSAttributedString *text = [content[@"text"] length] ? label(content, tint) : nil;
+    double gap = icon.width > 0 && text ? 4 : 0;
+    double textWidth = MIN(ceil(text.size.width), MAX(0, inner.size.width - icon.width - gap));
+    double x = inner.origin.x;
+    double spare = MAX(0, inner.size.width - icon.width - gap - textWidth);
+    if ([item[@"alignment"] isEqual:@"center"]) x += spare / 2;
+    if ([item[@"alignment"] isEqual:@"trailing"]) x += spare;
+    BOOL right = [content[@"symbol_right"] boolValue];
+    double height = ceil(text.size.height);
+    [text drawInRect:NSMakeRect(right ? x : x + icon.width + gap, NSMidY(inner) - height / 2, textWidth, height)];
+    if (icon.width > 0) {
+        [self drawSymbol:content
+                      at:NSMakePoint(right ? x + textWidth + gap : x, NSMidY(inner) - icon.height / 2)
+                    size:icon tint:tint];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSColor *background = color(self.panel[@"background"], nil);
+    if (background) {
+        double radius = [self.panel[@"radius"] doubleValue];
+        [background setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
+    }
+    NSArray *items = self.panel[@"items"];
+    for (NSUInteger i = 0; i < items.count; ++i) {
+        BOOL dimmed = self.pressed == (NSInteger)i;
+        if (dimmed) {
+            CGContextSaveGState(NSGraphicsContext.currentContext.CGContext);
+            CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, 0.8);
+        }
+        [self drawItem:items[i] hovering:self.hovered == (NSInteger)i];
+        if (dimmed) CGContextRestoreGState(NSGraphicsContext.currentContext.CGContext);
+    }
+}
+@end
+
+static NSImage *roundedMask(double radius) {
+    if (radius <= 0) return nil;
+    double side = radius * 2 + 1;
+    NSImage *mask = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect bounds) {
+        [NSColor.blackColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bounds xRadius:radius yRadius:radius] fill];
+        return YES;
+    }];
+    mask.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
+    mask.resizingMode = NSImageResizingModeStretch;
+    return mask;
+}
+
+static NSPanel *makePanel(void) {
+    SbarPanel *panel = [[SbarPanel alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+          backing:NSBackingStoreBuffered defer:NO];
+    panel.backgroundColor = NSColor.clearColor;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary
+        | NSWindowCollectionBehaviorFullScreenNone | NSWindowCollectionBehaviorIgnoresCycle;
+    panel.floatingPanel = YES;
+    panel.hasShadow = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.excludedFromWindowsMenu = YES;
+    panel.movable = NO;
+    panel.opaque = NO;
+    panel.releasedWhenClosed = NO;
+    panel.restorable = NO;
+
+    NSView *root = panel.contentView;
+    SbarView *view = [[SbarView alloc] initWithFrame:root.bounds];
+    view.hovered = view.pressed = -1;
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    view.blur = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+    view.blur.autoresizingMask = view.autoresizingMask;
+    view.blur.material = NSVisualEffectMaterialHUDWindow;
+    view.blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    view.blur.state = NSVisualEffectStateActive;
+    [root addSubview:view.blur];
+    [root addSubview:view];
+    return panel;
+}
+
+// The loop belongs to stark-blood, which runs CFRunLoop directly, so nothing else dispatches AppKit
+// events. A private mode keeps the loop's own sources from firing inside this nested wait.
+static void pump(CFRunLoopObserverRef ref, CFRunLoopActivity activity, void *context) {
+    static BOOL pumping;
+    if (pumping) return;
+    pumping = YES;
+    @autoreleasepool {
+        NSEvent *event;
+        while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
+                                              inMode:@"dev.starkwm.sbar.pump" dequeue:YES])) {
+            [NSApp sendEvent:event];
+        }
+    }
+    pumping = NO;
+}
+
+/// Starts AppKit and returns a descriptor that is readable while events wait, or -1.
+int32_t sbar_start(void) {
+    @autoreleasepool {
+        if (ends[0] >= 0 || !NSThread.isMainThread || pipe(ends)) return -1;
+        for (int i = 0; i < 2; ++i) {
+            fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+            fcntl(ends[i], F_SETFL, O_NONBLOCK);
+        }
+        panels = [NSMutableDictionary dictionary];
+        [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        // Taking one event in the default mode adds AppKit's event source to it.
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
+                                               inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (event) [NSApp sendEvent:event];
+        observer = CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, 0, pump, NULL);
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopDefaultMode);
+        screenToken = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { post(EVENT_SCREENS, 0, 0); }];
+        return ends[0];
+    }
+}
+
+void sbar_stop(void) {
+    @autoreleasepool {
+        if (ends[0] < 0) return;
+        [NSNotificationCenter.defaultCenter removeObserver:screenToken];
+        screenToken = nil;
+        CFRunLoopObserverInvalidate(observer);
+        CFRelease(observer);
+        observer = NULL;
+        for (NSPanel *panel in panels.allValues) [panel close];
+        panels = nil;
+        close(ends[0]);
+        close(ends[1]);
+        ends[0] = ends[1] = -1;
+    }
+}
+
+/// Reads one event. Returns its kind, or 0 when none is waiting.
+int32_t sbar_read(int32_t *index, int32_t *generation) {
+    int32_t packet[3];
+    ssize_t count;
+    do { count = read(ends[0], packet, sizeof packet); } while (count < 0 && errno == EINTR);
+    if (count != sizeof packet) return 0;
+    *index = packet[1];
+    *generation = packet[2];
+    return packet[0];
+}
+
+static NSDictionary *encodeRect(NSRect rect) {
+    return @{@"x" : @(rect.origin.x), @"y" : @(rect.origin.y),
+             @"width" : @(rect.size.width), @"height" : @(rect.size.height)};
+}
+
+int64_t sbar_screens(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        // Reading NSScreen connects to the window server, which `validate` never needs.
+        [NSApplication sharedApplication];
+        NSMutableArray *screens = [NSMutableArray array];
+        for (NSScreen *screen in NSScreen.screens) {
+            NSRect left = screen.auxiliaryTopLeftArea, right = screen.auxiliaryTopRightArea;
+            BOOL notched = !NSIsEmptyRect(left) && NSMinX(right) > NSMaxX(left);
+            double bottom = MIN(NSMinY(left), NSMinY(right));
+            NSRect notch = notched ? NSMakeRect(NSMaxX(left), bottom, NSMinX(right) - NSMaxX(left),
+                                         NSMaxY(screen.frame) - bottom) : NSZeroRect;
+            [screens addObject:@{
+                @"id" : screen.deviceDescription[@"NSScreenNumber"], @"name" : screen.localizedName,
+                @"frame" : encodeRect(screen.frame), @"visible" : encodeRect(screen.visibleFrame),
+                @"notch" : encodeRect(notch),
+            }];
+        }
+        return emit([NSJSONSerialization dataWithJSONObject:screens options:0 error:nil], out, capacity);
+    }
+}
+
+void sbar_measure(const uint8_t *bytes, size_t length, double *width, double *height) {
+    @autoreleasepool {
+        NSDictionary *content = parse(bytes, length);
+        NSSize text = [content[@"text"] length] ? ceiled(label(content, NSColor.labelColor).size) : NSZeroSize;
+        NSSize icon = symbolSize(content);
+        *width = text.width + icon.width + (text.width > 0 && icon.width > 0 ? 4 : 0);
+        *height = MAX(text.height, icon.height);
+    }
+}
+
+void sbar_render(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSDictionary *value = parse(bytes, length);
+        if (!value) return;
+        NSPanel *panel = panels[value[@"display"]];
+        if (!panel) panels[value[@"display"]] = panel = makePanel();
+        NSString *level = value[@"level"];
+        panel.level = [level isEqual:@"statusBar"] ? NSStatusWindowLevel
+            : [level isEqual:@"screenSaver"] ? NSScreenSaverWindowLevel : NSFloatingWindowLevel;
+        NSRect frame = rectOf(value[@"frame"]);
+        if (!NSEqualRects(panel.frame, frame)) [panel setFrame:frame display:NO];
+        SbarView *view = panel.contentView.subviews.lastObject;
+        BOOL blurred = ![value[@"background"] length];
+        double radius = [value[@"radius"] doubleValue];
+        if (blurred && [view.panel[@"radius"] doubleValue] != radius) view.blur.maskImage = roundedMask(radius);
+        if (!blurred) view.blur.maskImage = nil;
+        view.blur.hidden = !blurred;
+        view.panel = value;
+        if (!panel.visible) [panel orderFrontRegardless];
+    }
+}
+
+/// Closes the panels of displays that are not in `ids`.
+void sbar_retain(const uint32_t *ids, size_t count) {
+    @autoreleasepool {
+        for (NSNumber *display in panels.allKeys) {
+            BOOL kept = NO;
+            for (size_t i = 0; i < count; ++i) kept |= ids[i] == display.unsignedIntValue;
+            if (kept) continue;
+            [panels[display] close];
+            [panels removeObjectForKey:display];
+        }
+    }
+}
+
+int32_t sbar_is_time_zone(const uint8_t *bytes, size_t length) {
+    @autoreleasepool { return [NSTimeZone timeZoneWithName:string(bytes, length)] != nil; }
+}
+
+static NSDateFormatterStyle dateStyle(NSString *name, NSDateFormatterStyle fallback) {
+    if (!name.length) return fallback;
+    NSUInteger index = [@[ @"none", @"short", @"medium", @"long", @"full" ] indexOfObject:name];
+    return index == NSNotFound ? fallback : (NSDateFormatterStyle)index;
+}
+
+int64_t sbar_format_date(const uint8_t *bytes, size_t length, uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        static NSDateFormatter *formatter;
+        if (!formatter) formatter = [NSDateFormatter new];
+        NSDictionary *value = parse(bytes, length);
+        NSString *zone = value[@"time_zone"];
+        formatter.locale = NSLocale.autoupdatingCurrentLocale;
+        formatter.timeZone = (zone.length ? [NSTimeZone timeZoneWithName:zone] : nil) ?: NSTimeZone.localTimeZone;
+        formatter.dateStyle = dateStyle(value[@"date_style"], NSDateFormatterNoStyle);
+        formatter.timeStyle = dateStyle(value[@"time_style"], NSDateFormatterShortStyle);
+        if ([value[@"format"] length]) formatter.dateFormat = value[@"format"];
+        NSString *text = [formatter stringFromDate:NSDate.date];
+        return emit([text dataUsingEncoding:NSUTF8StringEncoding], out, capacity);
+    }
+}
+
+int32_t sbar_open_url(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:string(bytes, length)];
+        return url && [NSWorkspace.sharedWorkspace openURL:url];
+    }
+}
+
+/// Opens an application by absolute path or bundle identifier. Returns 0 when it is not found.
+int32_t sbar_open_application(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSString *value = string(bytes, length);
+        NSURL *url = [value hasPrefix:@"/"]
+            ? ([NSFileManager.defaultManager fileExistsAtPath:value] ? [NSURL fileURLWithPath:value] : nil)
+            : [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:value];
+        if (!url) return 0;
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url
+            configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+        return 1;
+    }
+}

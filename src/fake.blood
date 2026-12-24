@@ -1,0 +1,78 @@
+/// An in-memory bar for tests. Text is 10 points wide per byte and 16 high, as is a symbol.
+namespace sbar.fake
+
+pub service Control {
+    fn set_screens(screens: Vec<sbar.Screen>)
+    fn set_date(text: str)
+    fn send(event: sbar.BarEvent)
+    /// The panels now on screen.
+    fn panels() -> Vec<sbar.Panel>
+    fn renders() -> u64
+    fn opened() -> Vec<str>
+    fn is_running() -> bool
+}
+
+priv struct State {
+    screens: Vec<sbar.Screen>
+    date: str = "12:00"
+    events: Vec<sbar.BarEvent> = []
+    panels: Vec<sbar.Panel> = []
+    renders: u64 = 0
+    opened: Vec<str> = []
+    running: bool = false
+}
+
+priv fn screen(id: u32) -> sbar.Screen {
+    sbar.Screen {
+        id
+        name: "Display $id"
+        frame: sbar.Frame { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 }
+        visible: sbar.Frame { x: 0.0, y: 70.0, width: 1000.0, height: 700.0 }
+    }
+}
+
+pub layer Bar: sbar.Bar, Control {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { screens: [screen(1)] })
+
+    fn start() -> Option<i32> {
+        state.with_mutex { mut s => s.running = true }
+        .Some(90)
+    }
+    fn next_event() -> Option<sbar.BarEvent> {
+        state.with_mutex { mut s =>
+            if s.events.is_empty() { return .None }
+            (try s.events.remove(0)).ok()
+        }
+    }
+    fn screens() -> Vec<sbar.Screen> { state.with_mutex { mut s => s.screens.clone() } }
+    fn measure(content: sbar.Content) -> sbar.Size {
+        let symbol = if content.symbol.is_empty() { 0.0 } else { 16.0 }
+        sbar.Size { width: content.text.len().to_f64() * 10.0 + symbol, height: 16.0 }
+    }
+    fn render(panel: sbar.Panel) {
+        state.with_mutex { mut s =>
+            s.renders += 1
+            s.panels.retain { old => old.display != panel.display }
+            s.panels.push(panel.clone())
+        }
+    }
+    fn retain(displays: Vec<u32>) {
+        state.with_mutex { mut s => s.panels.retain { panel => displays.contains(panel.display) } }
+    }
+    fn format_date(_format: sbar.DateFormat) -> str { state.with_mutex { mut s => s.date.clone() } }
+    fn is_time_zone(name: str) -> bool { name == "Europe/London" }
+    fn open_url(url: str) -> bool {
+        state.with_mutex { mut s => s.opened.push(url.clone()) }
+        true
+    }
+    fn open_application(_name: str) -> bool { false }
+    fn stop() { state.with_mutex { mut s => s.running = false } }
+
+    fn set_screens(screens: Vec<sbar.Screen>) { state.with_mutex { mut s => s.screens = screens.clone() } }
+    fn set_date(text: str) { state.with_mutex { mut s => s.date = text.clone() } }
+    fn send(event: sbar.BarEvent) { state.with_mutex { mut s => s.events.push(event) } }
+    fn panels() -> Vec<sbar.Panel> { state.with_mutex { mut s => s.panels.clone() } }
+    fn renders() -> u64 { state.with_mutex { mut s => s.renders } }
+    fn opened() -> Vec<str> { state.with_mutex { mut s => s.opened.clone() } }
+    fn is_running() -> bool { state.with_mutex { mut s => s.running } }
+}

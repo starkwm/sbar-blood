@@ -1,0 +1,232 @@
+/// Places the bar on a screen and its items on the bar.
+namespace sbar
+
+/// What changes while the configuration stays the same.
+@derive(Eq)
+pub struct Values {
+    pub front_application: str = ""
+    /// Formatted dates by item position; empty for other items.
+    pub dates: Vec<str> = []
+}
+
+priv struct Placed { index: u64, width: f64, size: Size, content: Content, style: ItemStyle }
+
+/// The bar's frame in global bottom-left coordinates. A top bar covers the menu bar; a bottom bar
+/// stays clear of the Dock.
+pub fn bar_frame(screen: Screen, settings: BarSettings) -> Frame {
+    let bounds = if settings.position == .Top { screen.frame } else { screen.visible }
+    let margin = settings.margin
+    let left = margin.left.min(at_least_zero(bounds.width - 1.0))
+    let right = margin.right.min(at_least_zero(bounds.width - left - 1.0))
+    let top = margin.top.min(at_least_zero(bounds.height - 1.0))
+    let bottom = margin.bottom.min(at_least_zero(bounds.height - top - 1.0))
+    let height = settings.height.min(bounds.height - top - bottom)
+    Frame {
+        x: bounds.x + left
+        y: if settings.position == .Top { bounds.top() - top - height } else { bounds.y + bottom }
+        width: bounds.width - left - right
+        height
+    }
+}
+
+/// The left, center and right regions as (start, end). Beside a notch, center and right share the
+/// space to its right.
+pub fn regions(start: f64, end: f64, has_center: bool, notch: Option<(f64, f64)>) -> [(f64, f64); 3] {
+    if notch is .Some((notch_start, notch_end)) {
+        let left_end = clamp(notch_start - 8.0, start, end)
+        let right_start = clamp(notch_end + 8.0, start, end)
+        let width = end - right_start
+        let gap = if has_center { width.min(10.0) } else { 0.0 }
+        let center = if has_center { (width - gap) / 2.0 } else { 0.0 }
+        return [(start, left_end), (right_start, right_start + center), (right_start + center + gap, end)]
+    }
+    let length = end - start
+    let center = if has_center { length / 3.0 } else { 0.0 }
+    let gap = if has_center { ((length - center) / 2.0).min(10.0) } else { 0.0 }
+    let side = at_least_zero((length - center) / 2.0 - gap)
+    let middle = start + (length - center) / 2.0
+    [(start, start + side), (middle, middle + center), (end - side, end)]
+}
+
+pub fn layout_panel(config: Configuration, screen: Screen, values: Values, generation: u32) -> Panel needs { Bar } {
+    let theme = config.theme
+    let frame = bar_frame(screen, config.bar)
+    let padding = theme.horizontal_padding.min(frame.width / 2.0)
+    let has_center = false
+    for item in config.items {
+        if item.enabled && item.section == .Center { has_center = true }
+    }
+    let overlaps = screen.notch.width > 0.0 && screen.notch.y < frame.top() && screen.notch.top() > frame.y
+    let notch: Option<(f64, f64)> = if overlaps {
+        .Some((screen.notch.x - frame.x, screen.notch.right() - frame.x))
+    } else {
+        .None
+    }
+    let areas = regions(padding, frame.width - padding, has_center, notch)
+    let nodes: Vec<Node> = []
+    place_section(config, .Left, areas[0], 0.0, frame.height, values, mut nodes)
+    place_section(config, .Center, areas[1], if notch.is_some() { 0.0 } else { 0.5 }, frame.height, values, mut nodes)
+    place_section(config, .Right, areas[2], 1.0, frame.height, values, mut nodes)
+    Panel {
+        display: screen.id
+        frame
+        level: config.bar.level.clone()
+        background: own(theme.background, "")
+        radius: theme.corner_radius
+        generation
+        items: nodes
+    }
+}
+
+/// Places one region's items. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
+priv fn place_section(
+    config: Configuration,
+    section: Section,
+    area: (f64, f64),
+    align: f64,
+    height: f64,
+    values: Values,
+    mut nodes: Vec<Node>,
+) needs { Bar } {
+    let theme = config.theme
+    let available = area.1 - area.0
+    let placed: Vec<Placed> = []
+    let i: u64 = 0
+    while i < config.items.len() {
+        let item = config.items[i]
+        if item.enabled && item.section == section { placed.push(measure_item(theme, item, i, values)) }
+        i += 1
+    }
+    while placed.len() > 1 && total_width(placed, theme.item_spacing) > available {
+        drop_least_important(config.items, mut placed)
+    }
+    if placed.is_empty() { return }
+    if placed.len() == 1 { placed[0].width = placed[0].width.min(available) }
+
+    let spare = at_least_zero(available - total_width(placed, theme.item_spacing))
+    let spacers: f64 = 0.0
+    for entry in placed {
+        if config.items[entry.index].kind == .Spacer { spacers += 1.0 }
+    }
+    let x = area.0 + if spacers > 0.0 { 0.0 } else { spare * align }
+    let limit = at_least_zero(height - theme.vertical_padding * 2.0)
+    for entry in placed {
+        let item = config.items[entry.index]
+        if item.kind == .Spacer {
+            x += entry.width + spare / spacers + theme.item_spacing
+            continue
+        }
+        nodes.push(make_node(item, entry, std.f64.round(x), height, limit))
+        x += entry.width + theme.item_spacing
+    }
+}
+
+priv fn measure_item(theme: Theme, item: Item, index: u64, values: Values) -> Placed needs { Bar } {
+    let style = resolve(item.style, theme.item_style)
+    let content = content_of(item, style, index, values)
+    let size = match item.kind {
+        .Divider => Size { width: 1.0, height: 16.0 }
+        .Spacer => Size { width: 8.0, height: 0.0 }
+        _ => Bar.measure(content)
+    }
+    let natural = size.width + (style.horizontal_padding ?? 0.0) * 2.0
+    let width = style.width ?? natural.max(style.min_width ?? 0.0)
+    Placed { index, width, size, content, style }
+}
+
+priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> Content {
+    let text = match item.kind {
+        .Text => item.text.clone()
+        .Datetime => if index < values.dates.len() { values.dates[index].clone() } else { "" }
+        .FrontApplication => values.front_application.clone()
+        .Divider | .Spacer => return Content {}
+    }
+    let size = style.font_size ?? 13.0
+    let content = Content {
+        text
+        symbol_size: size
+        symbol_weight: own(first(style.symbol_font_weight, style.font_weight), "regular")
+        symbol_right: item.symbol_right
+        font_family: own(style.font_family, "")
+        font_size: size
+        font_weight: own(style.font_weight, "regular")
+    }
+    if item.symbol is .Some(symbol) {
+        content.symbol = symbol.name.clone()
+        content.symbol_font = symbol.font.clone()
+        content.symbol_size = symbol.size ?? size
+    }
+    content
+}
+
+priv fn make_node(item: Item, entry: Placed, x: f64, height: f64, limit: f64) -> Node {
+    let style = entry.style
+    let horizontal = (style.horizontal_padding ?? 0.0).min(entry.width / 2.0)
+    let vertical = style.vertical_padding ?? 0.0
+    let outer_height = (entry.size.height + vertical * 2.0).min(limit)
+    let inner_height = entry.size.height.min(outer_height)
+    let label = if entry.content.text.is_empty() { item.id.clone() } else { entry.content.text.clone() }
+    let inner = Frame {
+        x: x + horizontal
+        y: (height - inner_height) / 2.0
+        width: entry.width - horizontal * 2.0
+        height: inner_height
+    }
+    Node {
+        index: entry.index
+        label
+        frame: Frame { x, y: (height - outer_height) / 2.0, width: entry.width, height: outer_height }
+        inner
+        content: entry.content.clone()
+        alignment: own(style.alignment, "center")
+        tint: own(style.tint, "")
+        hover_tint: own(style.hover_tint, "")
+        background: own(style.background, "")
+        hover_background: own(style.hover_background, "")
+        radius: style.corner_radius ?? 0.0
+        interactive: item.action.is_some()
+        divider: item.kind == .Divider
+    }
+}
+
+priv fn total_width(placed: Vec<Placed>, spacing: f64) -> f64 {
+    let total: f64 = 0.0
+    for entry in placed { total += entry.width }
+    if placed.is_empty() { 0.0 } else { total + (placed.len() - 1).to_f64() * spacing }
+}
+
+/// Drops the item with the lowest priority, taking the last of equals.
+priv fn drop_least_important(items: Vec<Item>, mut placed: Vec<Placed>) {
+    let worst: u64 = 0
+    let i: u64 = 1
+    while i < placed.len() {
+        if items[placed[i].index].priority <= items[placed[worst].index].priority { worst = i }
+        i += 1
+    }
+    let index = placed[worst].index
+    placed.retain { entry => entry.index != index }
+}
+
+priv fn resolve(own: ItemStyle, theme: ItemStyle) -> ItemStyle {
+    ItemStyle {
+        tint: first(own.tint, theme.tint)
+        background: first(own.background, theme.background)
+        hover_tint: first(own.hover_tint, theme.hover_tint)
+        hover_background: first(own.hover_background, theme.hover_background)
+        font_family: first(own.font_family, theme.font_family)
+        font_size: first(own.font_size, theme.font_size)
+        font_weight: first(own.font_weight, theme.font_weight)
+        symbol_font_weight: first(own.symbol_font_weight, theme.symbol_font_weight)
+        horizontal_padding: first(own.horizontal_padding, theme.horizontal_padding)
+        vertical_padding: first(own.vertical_padding, theme.vertical_padding)
+        corner_radius: first(own.corner_radius, theme.corner_radius)
+        min_width: first(own.min_width, theme.min_width)
+        width: first(own.width, theme.width)
+        alignment: first(own.alignment, theme.alignment)
+    }
+}
+
+priv fn first<T: Clone>(a: Option<T>, b: Option<T>) -> Option<T> { if a.is_some() { a.clone() } else { b.clone() } }
+priv fn own(text: Option<str>, fallback: str) -> str { if text is .Some(found) { found.clone() } else { fallback.clone() } }
+priv fn at_least_zero(n: f64) -> f64 { n.max(0.0) }
+priv fn clamp(n: f64, low: f64, high: f64) -> f64 { n.max(low).min(high) }

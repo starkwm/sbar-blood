@@ -1,0 +1,15 @@
+namespace sbar
+
+test "the daemon follows the front application, then cleans up on stop" {
+    provide {
+        fake.Bar, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
+        std.sys.SystemEnv, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed,
+    } {
+        macos.fake.Control.activate(macos.apps.App { pid: 7, name: "Mail" })
+        run_daemon("/etc/sbar/config.json")?
+        assert fake.Control.panels()[0].items[0].label == "Mail"
+        assert !fake.Control.is_running()
+        assert !ipc.fake.Control.server_running()
+        assert configuration.fake.Control.watched_paths().is_empty()
+    }
+}

@@ -1,0 +1,9 @@
+// Embeds Info.plist: Blood does not allow the linker's -sectcreate flag.
+__attribute__((used, section("__TEXT,__info_plist"))) static const char info_plist[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\"><dict>\n"
+    "<key>CFBundleIdentifier</key><string>dev.starkwm.sbar-blood</string>\n"
+    "<key>CFBundleName</key><string>sbar</string>\n"
+    "</dict></plist>\n";

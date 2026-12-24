@@ -1,0 +1,167 @@
+/// The macOS side of the bar: screens, text measurement, panels and clicks.
+namespace sbar
+
+/// Symbol and text drawn together. An empty string leaves that part out.
+@derive(Eq, std.Json)
+pub struct Content {
+    pub text: str = ""
+    /// An SF Symbol name, or literal text when `symbol_font` is set.
+    pub symbol: str = ""
+    pub symbol_font: str = ""
+    pub symbol_size: f64 = 13.0
+    pub symbol_weight: str = "regular"
+    pub symbol_right: bool = false
+    pub font_family: str = ""
+    pub font_size: f64 = 13.0
+    pub font_weight: str = "regular"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: f64, pub height: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Frame { pub x: f64 = 0.0, pub y: f64 = 0.0, pub width: f64 = 0.0, pub height: f64 = 0.0 }
+
+pub fn Frame.right(f: Frame) -> f64 { f.x + f.width }
+pub fn Frame.top(f: Frame) -> f64 { f.y + f.height }
+
+/// Frames use AppKit's bottom-left global coordinates. `notch` is empty without one.
+@derive(Eq, std.Json)
+pub struct Screen {
+    pub id: u32
+    pub name: str
+    pub frame: Frame
+    pub visible: Frame
+    pub notch: Frame = Frame {}
+}
+
+/// One drawn item, in top-left panel coordinates. Colors are hex; empty means the default.
+@derive(Eq, std.Json)
+pub struct Node {
+    /// Position in `Configuration.items`, reported by clicks.
+    pub index: u64
+    pub label: str
+    pub frame: Frame
+    /// `frame` without padding.
+    pub inner: Frame
+    pub content: Content
+    pub alignment: str
+    pub tint: str
+    pub hover_tint: str
+    pub background: str
+    pub hover_background: str
+    pub radius: f64
+    pub interactive: bool
+    pub divider: bool
+}
+
+@derive(Eq, std.Json)
+pub struct Panel {
+    pub display: u32
+    pub frame: Frame
+    pub level: str
+    pub background: str
+    pub radius: f64
+    /// Clicks carry this back, so one made on an outdated panel can be ignored.
+    pub generation: u32
+    pub items: Vec<Node>
+}
+
+@derive(Eq, std.Json)
+pub struct DateFormat {
+    pub format: str = ""
+    pub date_style: str = ""
+    pub time_style: str = ""
+    pub time_zone: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum BarEvent {
+    Clicked { index: u64, generation: u32 }
+    ScreensChanged
+}
+
+pub service Bar {
+    /// Starts AppKit and returns a descriptor that is readable while events wait.
+    fn start() -> Option<i32>
+    fn next_event() -> Option<BarEvent>
+    /// The primary screen is first.
+    fn screens() -> Vec<Screen>
+    fn measure(content: Content) -> Size
+    /// Shows or updates the panel on `panel.display`.
+    fn render(panel: Panel)
+    /// Closes the panels of every other display.
+    fn retain(displays: Vec<u32>)
+    fn format_date(format: DateFormat) -> str
+    fn is_time_zone(name: str) -> bool
+    fn open_url(url: str) -> bool
+    /// Takes an absolute path or a bundle identifier.
+    fn open_application(name: str) -> bool
+    fn stop()
+}
+
+pub extern service AppKit {
+    fn start() -> i32 = "sbar_start"
+    fn stop() = "sbar_stop"
+    fn read(mut index: i32, mut generation: i32) -> i32 = "sbar_read"
+    fn screens(mut out: [u8]) -> i64 = "sbar_screens"
+    fn measure(content: [u8], mut width: f64, mut height: f64) = "sbar_measure"
+    fn render(panel: [u8]) = "sbar_render"
+    fn retain(displays: [u32]) = "sbar_retain"
+    fn is_time_zone(name: [u8]) -> i32 = "sbar_is_time_zone"
+    fn format_date(format: [u8], mut out: [u8]) -> i64 = "sbar_format_date"
+    fn open_url(url: [u8]) -> i32 = "sbar_open_url"
+    fn open_application(name: [u8]) -> i32 = "sbar_open_application"
+}
+
+priv const OUTPUT_BYTES: u64 = 65_536
+
+priv fn buffer() -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(OUTPUT_BYTES)
+    for _ in 0..OUTPUT_BYTES { out.push(0) }
+    out
+}
+
+/// The text in the first `count` bytes, or empty when the call failed.
+priv fn text_of(out: Vec<u8>, count: i64) -> str {
+    if count <= 0 { return "" }
+    std.text.from_utf8_slice(out.view_of()[0..count.to_u64()]) ?? ""
+}
+
+pub layer Bar.Live: Bar needs { AppKit } {
+    fn start() -> Option<i32> {
+        let fd = AppKit.start()
+        if fd < 0 { .None } else { .Some(fd) }
+    }
+    fn next_event() -> Option<BarEvent> {
+        let index: i32 = 0
+        let generation: i32 = 0
+        match AppKit.read(mut index, mut generation) {
+            1 => .Some(.Clicked { index: index.to_u64(), generation: generation.to_u32() })
+            2 => .Some(.ScreensChanged)
+            _ => .None
+        }
+    }
+    fn screens() -> Vec<Screen> {
+        let out = buffer()
+        let count = AppKit.screens(mut out.items.slice_mut(0, OUTPUT_BYTES))
+        std.json.decode<Vec<Screen>>(text_of(out, count)) ?? []
+    }
+    fn measure(content: Content) -> Size {
+        let width: f64 = 0.0
+        let height: f64 = 0.0
+        AppKit.measure(std.bytes.of_str(std.json.encode(content)), mut width, mut height)
+        Size { width, height }
+    }
+    fn render(panel: Panel) { AppKit.render(std.bytes.of_str(std.json.encode(panel))) }
+    fn retain(displays: Vec<u32>) { AppKit.retain(displays) }
+    fn format_date(format: DateFormat) -> str {
+        let out = buffer()
+        let count = AppKit.format_date(std.bytes.of_str(std.json.encode(format)), mut out.items.slice_mut(0, OUTPUT_BYTES))
+        text_of(out, count)
+    }
+    fn is_time_zone(name: str) -> bool { AppKit.is_time_zone(std.bytes.of_str(name)) != 0 }
+    fn open_url(url: str) -> bool { AppKit.open_url(std.bytes.of_str(url)) != 0 }
+    fn open_application(name: str) -> bool { AppKit.open_application(std.bytes.of_str(name)) != 0 }
+    fn stop() { AppKit.stop() }
+}

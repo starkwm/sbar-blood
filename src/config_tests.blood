@@ -1,0 +1,63 @@
+namespace sbar
+
+priv fn error_of(json: str) -> str needs { Bar } {
+    match (try Configuration.decode(std.bytes.of_str(json))) {
+        .Ok(_) => "ok"
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn item_error(item: str) -> str needs { Bar } {
+    error_of("{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[$item]}}")
+}
+
+test "decode reads comments, styles, symbols and actions" {
+    provide { fake.Bar } {
+        let config = Configuration.decode(std.bytes.of_str("""
+{
+    // A comment, and trailing commas.
+    "schemaVersion": 1,
+    "bar": {"position": "bottom", "height": 40, "margin": {"left": 8}},
+    "theme": {"background": "#112233", "itemStyle": {"fontSize": 14}},
+    "items": {"right": [
+        {"id": "a", "type": "text", "text": "Hi", "symbol": {"glyph": "x", "font": "F", "size": 20},
+         "primaryAction": {"kind": "url", "value": "https://example.com"}},
+    ]},
+}
+"""))?
+        assert config.bar.position == .Bottom
+        assert config.bar.height == 40.0
+        assert config.bar.margin.left == 8.0
+        assert config.theme.background == .Some("#112233")
+        assert config.theme.item_style.font_size == .Some(14.0)
+        assert config.items[0].section == .Right
+        assert config.items[0].symbol == .Some(Symbol { name: "x", font: "F", size: .Some(20.0) })
+        assert config.items[0].action == .Some(Action { kind: .Url, value: "https://example.com" })
+    }
+}
+
+test "decode names the setting that is wrong" {
+    provide { fake.Bar } {
+        assert error_of("{\"bar\":{},\"items\":{}}") == "schemaVersion: Required value is missing."
+        assert error_of("{\"schemaVersion\":1,\"bar\":{\"height\":10},\"items\":{}}").starts_with("bar.height: 10")
+        assert error_of("{\"schemaVersion\":1,\"bar\":{\"displays\":\"selected\"},\"items\":{}}")
+            == "bar.displayIDs: Select at least one display ID."
+        assert item_error("{\"id\":\" \",\"type\":\"text\"}") == "items.left[0].id: Must not be empty."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\"},{\"id\":\"a\",\"type\":\"text\"}")
+            == "items.left[1].id: Duplicate ID 'a'."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"style\":{\"tint\":\"red\"}}")
+            == "items.left[0].style.tint: Use #RRGGBB or #RRGGBBAA."
+        assert item_error("{\"id\":\"a\",\"type\":\"datetime\",\"timeZone\":\"Mars\"}").starts_with("items.left[0].timeZone:")
+    }
+}
+
+test "decode rejects sbar settings this version cannot honour, and ignores unknown keys" {
+    provide { fake.Bar } {
+        let suffix = "is not supported by sbar-blood yet."
+        assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"battery\"}") == "items.left[0].type: The item type 'battery' $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"popup\":\"Hi\"}") == "items.left[0].popup: This setting $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"datetime\",\"text\":\"{value}\"}") == "items.left[0].text: Text templates $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
+    }
+}

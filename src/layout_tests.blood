@@ -1,0 +1,82 @@
+namespace sbar
+
+priv fn panel_of(items: str, screen: Screen, theme: str = "{\"horizontalPadding\":0}") -> Panel needs { Bar } fails { ConfigError } {
+    let json = "{\"schemaVersion\":1,\"bar\":{},\"theme\":$theme,\"items\":$items}"
+    layout_panel(Configuration.decode(std.bytes.of_str(json))?, screen, Values {}, 1)
+}
+
+priv fn starts(panel: Panel) -> Vec<f64> { [node.frame.x for node in panel.items] }
+
+test "bar_frame covers the menu bar at the top and avoids the Dock at the bottom" {
+    provide { fake.Bar } {
+        let screen = Bar.screens()[0].clone()
+        assert bar_frame(screen, BarSettings {}) == Frame { x: 0.0, y: 768.0, width: 1000.0, height: 32.0 }
+        let bottom = BarSettings { position: .Bottom, margin: Margin { bottom: 5.0, left: 10.0, right: 20.0 } }
+        assert bar_frame(screen, bottom) == Frame { x: 10.0, y: 75.0, width: 970.0, height: 32.0 }
+    }
+}
+
+test "sections align to the left, center and right" {
+    provide { fake.Bar } {
+        let panel = panel_of("""
+{
+            "left": [{"id": "a", "type": "text", "text": "ab"}, {"id": "b", "type": "text", "text": "ab"}],
+            "center": [{"id": "c", "type": "text", "text": "abcd"}],
+            "right": [{"id": "d", "type": "text", "text": "ab"}]
+        }
+""", Bar.screens()[0].clone())?
+        assert starts(panel) == [0.0, 30.0, 480.0, 980.0]
+    }
+}
+
+test "center and right items stay right of the notch" {
+    provide { fake.Bar } {
+        let screen = Screen { notch: Frame { x: 400.0, y: 768.0, width: 200.0, height: 32.0 }, ..Bar.screens()[0].clone() }
+        let panel = panel_of("""
+{
+            "center": [{"id": "c", "type": "text", "text": "ab"}],
+            "right": [{"id": "d", "type": "text", "text": "ab"}]
+        }
+""", screen)?
+        assert starts(panel) == [608.0, 980.0]
+    }
+}
+
+test "a full section drops its lowest-priority items" {
+    provide { fake.Bar } {
+        let wide = "aaaaaaaaaaaaaaaaaaaa"
+        let panel = panel_of("""
+{"left": [
+            {"id": "a", "type": "text", "text": "$wide", "priority": 2},
+            {"id": "b", "type": "text", "text": "$wide"},
+            {"id": "c", "type": "text", "text": "$wide", "priority": 1}
+        ]}
+""", Bar.screens()[0].clone())?
+        assert [node.index for node in panel.items] == [0, 2]
+    }
+}
+
+test "a spacer takes the leftover width" {
+    provide { fake.Bar } {
+        let panel = panel_of("""
+{"left": [
+            {"id": "a", "type": "text", "text": "ab"}, {"id": "s", "type": "spacer"},
+            {"id": "b", "type": "text", "text": "ab"}
+        ]}
+""", Bar.screens()[0].clone())?
+        assert starts(panel) == [0.0, 480.0]
+    }
+}
+
+test "an item's own style overrides the theme's" {
+    provide { fake.Bar } {
+        let panel = panel_of(
+            "{\"left\": [{\"id\": \"a\", \"type\": \"text\", \"text\": \"ab\", \"style\": {\"horizontalPadding\": 5}}]}",
+            Bar.screens()[0].clone(),
+            "{\"horizontalPadding\": 0, \"itemStyle\": {\"horizontalPadding\": 9, \"tint\": \"#ffffff\"}}",
+        )?
+        assert panel.items[0].frame.width == 30.0
+        assert panel.items[0].inner.x == 5.0
+        assert panel.items[0].tint == "#ffffff"
+    }
+}

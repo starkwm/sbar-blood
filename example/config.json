@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "bar": { "position": "top", "height": 34, "displays": "all", "windowLevel": "statusBar" },
+  "theme": {
+    "background": "#1E1E2EF2",
+    "horizontalPadding": 12,
+    "itemSpacing": 10,
+    "itemStyle": { "tint": "#CDD6F4", "fontSize": 13, "horizontalPadding": 8, "verticalPadding": 4, "cornerRadius": 6 }
+  },
+  "items": {
+    "left": [
+      {
+        "id": "terminal",
+        "type": "text",
+        "text": "Terminal",
+        "symbol": "terminal",
+        "style": { "background": "#313244", "hoverBackground": "#45475A" },
+        "primaryAction": { "kind": "application", "value": "com.apple.Terminal" }
+      },
+      { "id": "app", "type": "frontApplication", "style": { "fontWeight": "semibold" } }
+    ],
+    "center": [{ "id": "title", "type": "text", "text": "sbar-blood", "style": { "tint": "#A6E3A1" } }],
+    "right": [
+      { "id": "utc", "type": "datetime", "format": "HH:mm 'UTC'", "timeZone": "UTC" },
+      { "id": "divider", "type": "divider" },
+      { "id": "clock", "type": "datetime", "format": "EEE d MMM  HH:mm:ss", "symbol": "clock" }
+    ]
+  }
+}

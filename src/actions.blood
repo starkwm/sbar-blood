@@ -1,0 +1,65 @@
+/// Runs an item's click action.
+namespace sbar
+
+/// Starts `action`, returning why it could not start.
+pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env, std.sys.Process } {
+    match action.kind {
+        .Url => {
+            let url = expand(action.value)
+            let lower = std.text.ascii_lower_str(url)
+            if !(lower.starts_with("https:") || lower.starts_with("http:") || lower.starts_with("mailto:")) {
+                return .Some("Invalid URL action.")
+            }
+            if Bar.open_url(url) { .None } else { .Some("Could not open URL.") }
+        }
+        .Application => {
+            if Bar.open_application(expand(action.value)) { .None } else { .Some("Application not found.") }
+        }
+        .Command => run_command(action.value)
+    }
+}
+
+/// Starts a shell command without waiting for it. The outer shell exits at once, leaving launchd to
+/// reap the command, so its own exit status is not reported.
+priv fn run_command(command: str) -> Option<str> needs { std.sys.Process } {
+    try {
+        std.sys.Process.run(std.sys.Command {
+            program: "/bin/sh"
+            args: ["-c", "/bin/sh -c \"$1\" </dev/null >/dev/null 2>&1 &", "sbar", command.clone()]
+            cwd: ""
+            stdout: .Null
+            stderr: .Null
+            timeout_ns: 5_000_000_000
+        })?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some("Could not launch command: ${std.sys.IoKind.message(kind)}")
+        std.sys.Nonzero { .. } => .Some("Could not launch command.")
+    }
+}
+
+/// Replaces each `${NAME}` that is set in the environment, then a leading `~`.
+pub fn expand(value: str) -> str needs { std.sys.Env } {
+    let out = ""
+    let at: u64 = 0
+    while at < value.len() {
+        let start = value.find_from(r"${", at) ?? value.len()
+        out.push(value[at..start])
+        if start == value.len() { break }
+        let end = value.find_from("}", start) ?? value.len()
+        if end == value.len() {
+            out.push(value[start..end])
+            break
+        }
+        let name = value[start + 2..end].clone()
+        out.push(std.sys.Env.var(name) ?? value[start..end + 1].clone())
+        at = end + 1
+    }
+    expand_home(out)
+}
+
+pub fn expand_home(path: str) -> str needs { std.sys.Env } {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { return path.clone() }
+    "$home${path[1..path.len()]}"
+}

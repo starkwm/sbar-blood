@@ -1,0 +1,36 @@
+namespace sbar
+
+test "start is the default command" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert parse_arguments(["--config", "/a.json"])? == .Start { config: "/a.json" }
+        assert parse_arguments(["start", "--config=/a.json"])? == .Start { config: "/a.json" }
+    }
+}
+
+test "query sends one selector" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert parse_arguments(["query", "--displays", "--socket", "/s"])? == .Send {
+            request: ipc.message.ControlRequest { command: "query", arguments: ["displays"] }
+            socket: "/s"
+        }
+        assert (try parse_arguments(["query", "--displays", "--diagnostics"])) is .Err(_)
+    }
+}
+
+test "bad arguments are refused" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert (try parse_arguments(["launch"])) is .Err(_)
+        assert (try parse_arguments(["stop", "--config"])) is .Err(_)
+        assert (try parse_arguments(["start", "--config"])) is .Err(_)
+        assert (try parse_arguments(["start", "extra"])) is .Err(_)
+    }
+}
+
+test "expand replaces set variables and a leading tilde" {
+    provide { std.sys.SystemEnv } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        assert expand(r"~/x") == "$home/x"
+        assert expand(r"a${HOME}b") == "a${home}b"
+        assert expand(r"${SBAR_UNSET_VARIABLE}/${open") == r"${SBAR_UNSET_VARIABLE}/${open"
+    }
+}

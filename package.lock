@@ -1,0 +1,34 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "configuration"
+      url: "https://github.com/starkwm/stark-blood.git"
+      version: "0.1.0"
+      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
+      hash: "blake3:48b6ce7004c12a17402a4e3adec36822ba702ce17b10e0901451caf742f32650"
+      path: "pkg/configuration"
+      caps: [.Fs]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "ipc"
+      url: "https://github.com/starkwm/stark-blood.git"
+      version: "0.1.0"
+      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
+      hash: "blake3:36f85b481de5d715397b0b8d0661ed7cd9eadcb54e35bc0567f88aad27e602c3"
+      path: "pkg/ipc"
+      caps: [.Clock, .Fs, .Net]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "macos"
+      url: "https://github.com/starkwm/stark-blood.git"
+      version: "0.3.0"
+      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
+      hash: "blake3:6fbcd3dad9407443ee8e7cadda9af2464917ab45be129a7813260e21d69e214c"
+      path: "pkg/macos"
+      allow_ffi: true
+      allow_callbacks: ["stark_macos_app_changed", "stark_macos_layout_changed", "stark_macos_ready", "stark_macos_tap"]
+    }
+  ]
+}

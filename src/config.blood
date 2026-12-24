@@ -1,0 +1,407 @@
+/// The subset of sbar's configuration this version supports.
+///
+/// Settings sbar accepts but this version cannot honour are errors, so a bar never silently looks
+/// wrong. Keys sbar does not know are ignored, as sbar ignores them.
+namespace sbar
+
+pub const DEFAULT_CONFIG: str = "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"app\",\"type\":\"frontApplication\"}],\"right\":[{\"id\":\"divider\",\"type\":\"divider\"},{\"id\":\"clock\",\"type\":\"datetime\",\"format\":\"HH:mm\"}]}}"
+
+@derive(Eq, Show)
+pub struct ConfigError { pub message: str }
+
+@derive(Copy, Eq, Show)
+pub enum Position { Top, Bottom }
+
+@derive(Copy, Eq, Show)
+pub enum Displays { Main, All, Selected }
+
+@derive(Copy, Eq, Show)
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer }
+
+@derive(Copy, Eq, Show)
+pub enum Section { Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub enum ActionKind { Command, Url, Application }
+
+@derive(Eq, Show)
+pub struct Action { pub kind: ActionKind, pub value: str }
+
+@derive(Eq, Show)
+pub struct Symbol { pub name: str, pub font: str = "", pub size: Option<f64> = .None }
+
+@derive(Copy, Eq, Show)
+pub struct Margin { pub top: f64 = 0.0, pub bottom: f64 = 0.0, pub left: f64 = 0.0, pub right: f64 = 0.0 }
+
+@derive(Eq, Show)
+pub struct BarSettings {
+    pub position: Position = .Top
+    pub height: f64 = 32.0
+    pub margin: Margin = Margin {}
+    pub displays: Displays = .All
+    pub display_ids: Vec<u32> = []
+    pub level: str = "floating"
+}
+
+@derive(Eq, Show)
+pub struct ItemStyle {
+    pub tint: Option<str> = .None
+    pub background: Option<str> = .None
+    pub hover_tint: Option<str> = .None
+    pub hover_background: Option<str> = .None
+    pub font_family: Option<str> = .None
+    pub font_size: Option<f64> = .None
+    pub font_weight: Option<str> = .None
+    pub symbol_font_weight: Option<str> = .None
+    pub horizontal_padding: Option<f64> = .None
+    pub vertical_padding: Option<f64> = .None
+    pub corner_radius: Option<f64> = .None
+    pub min_width: Option<f64> = .None
+    pub width: Option<f64> = .None
+    pub alignment: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct Theme {
+    pub background: Option<str> = .None
+    pub horizontal_padding: f64 = 10.0
+    pub vertical_padding: f64 = 0.0
+    pub corner_radius: f64 = 0.0
+    pub item_spacing: f64 = 10.0
+    pub item_style: ItemStyle = ItemStyle {}
+}
+
+@derive(Eq, Show)
+pub struct Item {
+    pub id: str
+    pub kind: ItemType
+    pub section: Section
+    pub enabled: bool = true
+    pub text: str = ""
+    pub symbol: Option<Symbol> = .None
+    pub symbol_right: bool = false
+    pub format: str = ""
+    pub date_style: str = ""
+    pub time_style: str = ""
+    pub time_zone: str = ""
+    pub priority: i64 = 0
+    pub style: ItemStyle = ItemStyle {}
+    pub action: Option<Action> = .None
+}
+
+@derive(Eq)
+pub struct Configuration {
+    pub bar: BarSettings
+    pub theme: Theme
+    /// Left, then center, then right.
+    pub items: Vec<Item>
+    /// The JSON it came from, for `query`.
+    pub source: std.json.Value
+}
+
+priv fn invalid(path: str, reason: str) -> ConfigError { ConfigError { message: "$path: $reason" } }
+
+pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { ConfigError } {
+    let normalized = try { configuration.jsonc.normalize(data)? } catch {
+        configuration.jsonc.Error.UnterminatedBlockComment(at) => fail ConfigError { message: "$: Unterminated comment at byte $at." }
+        configuration.jsonc.Error.UnexpectedComma(at) => fail ConfigError { message: "$: Unexpected comma at byte $at." }
+        configuration.jsonc.Error.InvalidJson(bad) => fail ConfigError { message: "$: Invalid JSON: $bad" }
+        configuration.jsonc.Error.DuplicateKey(key) => fail ConfigError { message: "$: Duplicate key: $key." }
+    }
+    let root = try { std.json.Value.parse_bytes(normalized)? } catch {
+        bad => fail ConfigError { message: "$: Invalid JSON: $bad" }
+    }
+    require_object(root, "$")?
+
+    let .Some(version) = number(root, "", "schemaVersion")? else {
+        fail invalid("schemaVersion", "Required value is missing.")
+    }
+    if version != 1.0 { fail invalid("schemaVersion", "$version is not supported.") }
+    let bar = decode_bar(object(root, "", "bar")?)?
+    let theme = if child(root, "theme") is .Some(value) { decode_theme(value)? } else { Theme {} }
+    let sections = object(root, "", "items")?
+
+    let items: Vec<Item> = []
+    decode_items(sections, "left", .Left, mut items)?
+    decode_items(sections, "center", .Center, mut items)?
+    decode_items(sections, "right", .Right, mut items)?
+    Configuration { bar, theme, items, source: root }
+}
+
+priv fn decode_bar(value: std.json.Value) -> BarSettings fails { ConfigError } {
+    let position = match choice(value, "bar", "position", ["top", "bottom", "left", "right"])? ?? "top" {
+        "top" => Position.Top
+        "bottom" => Position.Bottom
+        _ => fail unsupported("bar.position", "A side bar")
+    }
+    for key in ["shadow", "mousePassThrough", "extendToTopEdge"] {
+        if boolean(value, "bar", key)? == .Some(true) { fail unsupported("bar.$key", "This setting") }
+    }
+
+    let height = number(value, "bar", "height")? ?? 32.0
+    if height < 20.0 || height > 96.0 {
+        fail invalid("bar.height", "$height is outside the supported range of 20...96.")
+    }
+    let margin = if child(value, "margin") is .Some(edges) {
+        require_object(edges, "bar.margin")?
+        Margin {
+            top: ranged(edges, "bar.margin", "top", 4096.0)? ?? 0.0
+            bottom: ranged(edges, "bar.margin", "bottom", 4096.0)? ?? 0.0
+            left: ranged(edges, "bar.margin", "left", 4096.0)? ?? 0.0
+            right: ranged(edges, "bar.margin", "right", 4096.0)? ?? 0.0
+        }
+    } else {
+        Margin {}
+    }
+
+    let displays = match choice(value, "bar", "displays", ["main", "all", "selected"])? ?? "all" {
+        "main" => Displays.Main
+        "selected" => Displays.Selected
+        _ => Displays.All
+    }
+    let ids: Vec<u32> = []
+    if child(value, "displayIDs") is .Some(list) {
+        let .List { items } = list else { fail invalid("bar.displayIDs", "Expected an array.") }
+        for i in 0..items.len() {
+            let .Some(id) = items[i].as_u64() else { fail invalid("bar.displayIDs[$i]", "Expected a display ID.") }
+            if id > std.u32.MAX.to_u64() { fail invalid("bar.displayIDs[$i]", "Expected a display ID.") }
+            ids.push(id.to_u32())
+        }
+    }
+    if displays == .Selected && ids.is_empty() {
+        fail invalid("bar.displayIDs", "Select at least one display ID.")
+    }
+    BarSettings {
+        position
+        height
+        margin
+        displays
+        display_ids: ids
+        level: choice(value, "bar", "windowLevel", ["floating", "statusBar", "screenSaver"])? ?? "floating"
+    }
+}
+
+priv fn decode_theme(value: std.json.Value) -> Theme fails { ConfigError } {
+    require_object(value, "theme")?
+    for key in ["regionStyle", "regions"] {
+        if child(value, key).is_some() { fail unsupported("theme.$key", "Region styling") }
+    }
+    Theme {
+        background: color(value, "theme", "background")?
+        horizontal_padding: ranged(value, "theme", "horizontalPadding", 96.0)? ?? 10.0
+        vertical_padding: ranged(value, "theme", "verticalPadding", 48.0)? ?? 0.0
+        corner_radius: ranged(value, "theme", "cornerRadius", 48.0)? ?? 0.0
+        item_spacing: ranged(value, "theme", "itemSpacing", 96.0)? ?? 10.0
+        item_style: decode_style(value, "theme", "itemStyle")?
+    }
+}
+
+priv fn decode_style(parent: std.json.Value, parent_path: str, key: str) -> ItemStyle fails { ConfigError } {
+    let .Some(value) = child(parent, key) else { return ItemStyle {} }
+    let path = join_path(parent_path, key)
+    require_object(value, path)?
+    let weights = ["regular", "medium", "semibold", "bold"]
+    let size = number(value, path, "fontSize")?
+    if size is .Some(points) && (points < 8.0 || points > 72.0) {
+        fail invalid("$path.fontSize", "Must be between 8.0 and 72.0.")
+    }
+    ItemStyle {
+        tint: color(value, path, "tint")?
+        background: color(value, path, "background")?
+        hover_tint: color(value, path, "hoverTint")?
+        hover_background: color(value, path, "hoverBackground")?
+        font_family: string(value, path, "fontFamily")?
+        font_size: size
+        font_weight: choice(value, path, "fontWeight", weights)?
+        symbol_font_weight: choice(value, path, "symbolFontWeight", weights)?
+        horizontal_padding: ranged(value, path, "horizontalPadding", 96.0)?
+        vertical_padding: ranged(value, path, "verticalPadding", 48.0)?
+        corner_radius: ranged(value, path, "cornerRadius", 48.0)?
+        min_width: ranged(value, path, "minWidth", 4096.0)?
+        width: ranged(value, path, "width", 4096.0)?
+        alignment: choice(value, path, "alignment", ["leading", "center", "trailing"])?
+    }
+}
+
+priv fn decode_items(sections: std.json.Value, name: str, section: Section, mut out: Vec<Item>) needs { Bar } fails { ConfigError } {
+    let .Some(list) = child(sections, name) else { return }
+    let .List { items } = list else { fail invalid("items.$name", "Expected an array.") }
+    for i in 0..items.len() {
+        let path = "items.$name[$i]"
+        let item = decode_item(items[i], path, section)?
+        for other in out {
+            if other.id == item.id { fail invalid("$path.id", "Duplicate ID '${item.id}'.") }
+        }
+        out.push(move item)
+    }
+}
+
+priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item needs { Bar } fails { ConfigError } {
+    require_object(value, path)?
+    let .Some(id) = string(value, path, "id")? else { fail invalid("$path.id", "Required value is missing.") }
+    if id.trim().is_empty() { fail invalid("$path.id", "Must not be empty.") }
+    let .Some(type_name) = string(value, path, "type")? else {
+        fail invalid("$path.type", "Required value is missing.")
+    }
+    let kind = match type_name {
+        "text" => ItemType.Text
+        "datetime" => ItemType.Datetime
+        "frontApplication" => ItemType.FrontApplication
+        "divider" => ItemType.Divider
+        "spacer" => ItemType.Spacer
+        _ => fail unsupported("$path.type", "The item type '$type_name'")
+    }
+    for key in [
+        "secondaryAction", "popup", "children", "itemSpacing", "childStyle", "refresh", "command", "plugin",
+        "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory", "cpu",
+        "battery", "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
+        "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn", "network",
+        "volume",
+    ] {
+        if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
+    }
+
+    let text = string(value, path, "text")?
+    if text is .Some(literal) {
+        match kind {
+            .Divider | .Spacer => fail invalid("$path.text", "This item has no text.")
+            .Text => if literal.contains("{") || literal.contains("}") {
+                fail unsupported("$path.text", "Text templates")
+            }
+            _ => fail unsupported("$path.text", "Text templates")
+        }
+    }
+    let time_zone = string(value, path, "timeZone")?
+    if time_zone is .Some(zone) {
+        if kind != .Datetime { fail invalid(path, "Widget settings must match the item type.") }
+        if !Bar.is_time_zone(zone) {
+            fail invalid("$path.timeZone", "Expected a time zone identifier such as Europe/London.")
+        }
+    }
+
+    let priority = number(value, path, "priority")? ?? 0.0
+    if std.f64.trunc(priority) != priority || priority.abs() > 1.0e15 {
+        fail invalid("$path.priority", "Expected an integer.")
+    }
+    let styles = ["none", "short", "medium", "long", "full"]
+    Item {
+        id
+        kind
+        section
+        enabled: boolean(value, path, "enabled")? ?? true
+        text: text ?? ""
+        symbol: decode_symbol(value, path)?
+        symbol_right: choice(value, path, "symbolPosition", ["left", "right"])? == .Some("right")
+        format: string(value, path, "format")? ?? ""
+        date_style: choice(value, path, "dateStyle", styles)? ?? ""
+        time_style: choice(value, path, "timeStyle", styles)? ?? ""
+        time_zone: time_zone ?? ""
+        priority: priority.to_i64()
+        style: decode_style(value, path, "style")?
+        action: decode_action(value, path)?
+    }
+}
+
+priv fn decode_symbol(item: std.json.Value, item_path: str) -> Option<Symbol> fails { ConfigError } {
+    let .Some(value) = child(item, "symbol") else { return .None }
+    if value.as_str() is .Some(name) { return .Some(Symbol { name }) }
+    let path = "$item_path.symbol"
+    require_object(value, path)?
+    let name = string(value, path, "glyph")? ?? ""
+    let font = string(value, path, "font")? ?? ""
+    let size = number(value, path, "size")?
+    let points = size ?? 13.0
+    if name.trim().is_empty() || font.trim().is_empty() || points < 8.0 || points > 72.0 {
+        fail invalid(path, "Glyph and font must not be blank; size must be between 8 and 72.")
+    }
+    .Some(Symbol { name, font, size })
+}
+
+priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fails { ConfigError } {
+    let .Some(value) = child(item, "primaryAction") else { return .None }
+    let path = "$item_path.primaryAction"
+    require_object(value, path)?
+    let kind = match string(value, path, "kind")? {
+        .Some("command") => ActionKind.Command
+        .Some("url") => ActionKind.Url
+        .Some("application") => ActionKind.Application
+        .Some(other) => fail unsupported("$path.kind", "The action '$other'")
+        .None => fail invalid("$path.kind", "Required value is missing.")
+    }
+    let .Some(text) = string(value, path, "value")? else {
+        fail invalid("$path.value", "Required value is missing.")
+    }
+    .Some(Action { kind, value: text })
+}
+
+// Reading values. A null optional counts as absent, as in Swift's decodeIfPresent.
+
+priv fn unsupported(path: str, subject: str) -> ConfigError {
+    invalid(path, "$subject is not supported by sbar-blood yet.")
+}
+
+priv fn join_path(path: str, key: str) -> str { if path.is_empty() { key.clone() } else { "$path.$key" } }
+
+priv fn child(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Some(found) = value.get_first_view(key) else { return .None }
+    if found.is_null() { .None } else { .Some(found.to_owned()) }
+}
+
+priv fn require_object(value: std.json.Value, path: str) fails { ConfigError } {
+    if !(value is .Object { .. }) { fail invalid(path, "Expected an object.") }
+}
+
+/// A required object.
+priv fn object(value: std.json.Value, path: str, key: str) -> std.json.Value fails { ConfigError } {
+    let full = join_path(path, key)
+    let .Some(found) = child(value, key) else { fail invalid(full, "Required value is missing.") }
+    require_object(found, full)?
+    found
+}
+
+priv fn string(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
+    let .Some(found) = child(value, key) else { return .None }
+    let .Some(text) = found.as_str() else { fail invalid(join_path(path, key), "Expected a string.") }
+    .Some(text)
+}
+
+priv fn boolean(value: std.json.Value, path: str, key: str) -> Option<bool> fails { ConfigError } {
+    let .Some(found) = child(value, key) else { return .None }
+    let .Some(flag) = found.as_bool() else { fail invalid(join_path(path, key), "Expected true or false.") }
+    .Some(flag)
+}
+
+priv fn number(value: std.json.Value, path: str, key: str) -> Option<f64> fails { ConfigError } {
+    let .Some(found) = child(value, key) else { return .None }
+    let .Some(parsed) = found.as_f64() else { fail invalid(join_path(path, key), "Expected a number.") }
+    .Some(parsed)
+}
+
+priv fn ranged(value: std.json.Value, path: str, key: str, max: f64) -> Option<f64> fails { ConfigError } {
+    let found = number(value, path, key)?
+    if found is .Some(n) && (n < 0.0 || n > max) {
+        fail invalid(join_path(path, key), "Must be between 0.0 and $max.")
+    }
+    found
+}
+
+priv fn choice(value: std.json.Value, path: str, key: str, allowed: [str]) -> Option<str> fails { ConfigError } {
+    let .Some(found) = string(value, path, key)? else { return .None }
+    for option in allowed {
+        if found == option { return .Some(found) }
+    }
+    fail invalid(join_path(path, key), "Unexpected value '$found'.")
+}
+
+priv fn color(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
+    let .Some(found) = string(value, path, key)? else { return .None }
+    let valid = (found.len() == 7 || found.len() == 9) && found.byte(0) == '#'
+    if valid {
+        for i in 1..found.len() {
+            let b = found.byte(i)
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { valid = false }
+        }
+    }
+    if !valid { fail invalid(join_path(path, key), "Use #RRGGBB or #RRGGBBAA.") }
+    .Some(found)
+}

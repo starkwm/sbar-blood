@@ -1,0 +1,56 @@
+# sbar-blood
+
+Experimental [Blood](https://blood-lang.org) port of [sbar](https://github.com/starkwm/sbar), the status bar for macOS. For everyday use, install sbar.
+
+This is a minimal version. It reads sbar's configuration format, but reports an error for any sbar setting it does not support yet.
+
+## Requirements
+
+- Apple silicon Mac with macOS 26 or later
+- Blood 0.0.20
+
+## Usage
+
+```sh
+make build
+./sbar --config example/config.json
+```
+
+In another terminal:
+
+```sh
+./sbar query --diagnostics --socket example/control.sock
+./sbar stop --socket example/control.sock
+```
+
+Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as sbar does. The control socket sits beside the configuration, so sbar and sbar-blood cannot both use the same one. Changes to the file reload automatically.
+
+## What works
+
+- **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
+- **Items:** `text`, `datetime`, `frontApplication`, `divider` and `spacer`
+- **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
+- **Clicks:** `primaryAction` with `command`, `url` or `application`
+- **Commands:** `start`, `validate`, `query`, `reload` and `stop`
+
+## Differences from sbar
+
+- Items that do not fit are dropped by priority, without an overflow menu.
+- `query` returns the configuration as written, without filling in defaults.
+- `query --diagnostics` has no event history, and does not report a click command's exit status.
+- Click commands have no time limit.
+- The bar moves with desktop transitions instead of staying in its own Space.
+
+## Development
+
+```sh
+make check
+make lint
+make test
+```
+
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. Tests use the in-memory `sbar.fake.Bar`. The run loop, application changes, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+
+## License
+
+BSD 3-Clause. See [LICENSE](LICENSE).

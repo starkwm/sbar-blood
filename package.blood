@@ -1,0 +1,56 @@
+/// `sbar`: a minimal status bar for macOS. `src/shim.m` holds its AppKit code.
+Package {
+    name: "sbar"
+    src: "src"
+    entry: "sbar.main"
+    ffi: Ffi {
+        symbols: ["sbar_*"]
+        macos: Link {
+            c_sources: ["src/shim.m", "src/info.c"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "CoreFoundation"]
+        }
+    }
+    batches: [
+        Batch { name: "sbar", include: ["src/*.blood"], exclude: ["src/*_tests.blood", "src/fake.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood", "src/fake.blood"] }
+    ]
+    deps: [
+        Dep {
+            name: "macos"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                rev: "f1d3fe870e284a6044275e7f6323d425633f9313"
+                path: "pkg/macos"
+            }
+            allow_ffi: true
+            allow_callbacks: [
+                "stark_macos_app_changed",
+                "stark_macos_layout_changed",
+                "stark_macos_ready",
+                "stark_macos_tap",
+            ]
+        }
+        Dep {
+            name: "configuration"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                rev: "f1d3fe870e284a6044275e7f6323d425633f9313"
+                path: "pkg/configuration"
+            }
+            caps: [.Fs]
+            allow_ffi: true
+        }
+        Dep {
+            name: "ipc"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                rev: "f1d3fe870e284a6044275e7f6323d425633f9313"
+                path: "pkg/ipc"
+            }
+            caps: [.Clock, .Fs, .Net]
+            allow_ffi: true
+        }
+    ]
+    toolchain: "0.0.20"
+}
