@@ -1,0 +1,68 @@
+/// Runs shell scripts in the background, each in a process group that dies with it.
+namespace sbar
+
+@derive(Eq, Show)
+pub enum Outcome {
+    /// `code` is 128 plus the signal for a script that one killed.
+    Exited { code: i32, output: str }
+    TimedOut
+    /// It wrote more than 64 KB.
+    TooLong
+}
+
+@derive(Eq, Show)
+pub struct Finished { pub job: u32, pub outcome: Outcome }
+
+pub service Shell {
+    /// Returns a descriptor that is readable while results may wait.
+    fn open() -> Option<i32>
+    /// Starts `script`, to be reported as `job`. Returns 0, or the error that stopped it.
+    fn run(job: u32, script: str, merge_stderr: bool, timeout_ms: u64) -> i32
+    /// Kills `job` without reporting it.
+    fn cancel(job: u32)
+    fn next() -> Option<Finished>
+    /// Kills every job.
+    fn close()
+}
+
+/// Matches `Result` in shell.c.
+@repr(C) @derive(Copy)
+pub struct ShellResult { job: u32 = 0, kind: u32 = 0, code: i32 = 0, length: u32 = 0 }
+
+pub extern service Spawner {
+    fn open() -> i32 = "sbar_shell_open"
+    fn run(job: u32, script: [u8], merge_stderr: i32, timeout_ms: u64) -> i32 = "sbar_shell_run"
+    fn cancel(job: u32) = "sbar_shell_cancel"
+    fn next(mut result: ShellResult) = "sbar_shell_next"
+    fn output(mut out: [u8]) = "sbar_shell_output"
+    fn close() = "sbar_shell_close"
+}
+
+pub layer Shell.Live: Shell needs { Spawner } {
+    fn open() -> Option<i32> {
+        let fd = Spawner.open()
+        if fd < 0 { .None } else { .Some(fd) }
+    }
+    fn run(job: u32, script: str, merge_stderr: bool, timeout_ms: u64) -> i32 {
+        Spawner.run(job, std.bytes.of_str(script), if merge_stderr { 1 } else { 0 }, timeout_ms)
+    }
+    fn cancel(job: u32) { Spawner.cancel(job) }
+    fn next() -> Option<Finished> {
+        let result = ShellResult {}
+        Spawner.next(mut result)
+        let outcome = match result.kind {
+            0 => return .None
+            1 => {
+                let length = result.length.to_u64()
+                let out: Vec<u8> = Vec.with_capacity(length)
+                for _ in 0..length { out.push(0) }
+                Spawner.output(mut out.items.slice_mut(0, length))
+                Outcome.Exited { code: result.code, output: std.text.from_utf8_lossy(out) }
+            }
+            2 => Outcome.TimedOut
+            _ => Outcome.TooLong
+        }
+        .Some(Finished { job: result.job, outcome })
+    }
+    fn close() { Spawner.close() }
+}

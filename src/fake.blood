@@ -88,3 +88,47 @@ pub layer Bar: sbar.Bar, Control {
     fn opened() -> Vec<str> { state.with_mutex { mut s => s.opened.clone() } }
     fn is_running() -> bool { state.with_mutex { mut s => s.running } }
 }
+
+/// A shell whose scripts end only when a test says so.
+pub service ShellControl {
+    /// The jobs now running, oldest first.
+    fn running() -> Vec<Run>
+    /// Ends the oldest job running `script`.
+    fn finish(script: str, outcome: sbar.Outcome)
+}
+
+@derive(Eq, Show)
+pub struct Run { pub job: u32, pub script: str, pub merge_stderr: bool, pub timeout_ms: u64 }
+
+priv struct ShellState { running: Vec<Run> = [], finished: Vec<sbar.Finished> = [] }
+
+pub layer Shell: sbar.Shell, ShellControl {
+    let state: std.sync.Shared<std.sync.Mutex<ShellState>> = std.sync.Shared.new_mutex<ShellState>(ShellState {})
+
+    fn open() -> Option<i32> { .Some(91) }
+    fn run(job: u32, script: str, merge_stderr: bool, timeout_ms: u64) -> i32 {
+        if script == "unlaunchable" { return 7 }
+        state.with_mutex { mut s => s.running.push(Run { job, script: script.clone(), merge_stderr, timeout_ms }) }
+        0
+    }
+    fn cancel(job: u32) { state.with_mutex { mut s => s.running.retain { run => run.job != job } } }
+    fn next() -> Option<sbar.Finished> {
+        state.with_mutex { mut s =>
+            if s.finished.is_empty() { return .None }
+            (try s.finished.remove(0)).ok()
+        }
+    }
+    fn close() { state.with_mutex { mut s => s.running.clear() } }
+
+    fn running() -> Vec<Run> { state.with_mutex { mut s => s.running.clone() } }
+    fn finish(script: str, outcome: sbar.Outcome) {
+        state.with_mutex { mut s =>
+            for run in s.running.clone() {
+                if run.script != script { continue }
+                s.finished.push(sbar.Finished { job: run.job, outcome: outcome.clone() })
+                s.running.retain { other => other.job != run.job }
+                return
+            }
+        }
+    }
+}

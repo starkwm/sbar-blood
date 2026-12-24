@@ -1,0 +1,44 @@
+namespace sbar
+
+/// Waits up to five seconds for the next result.
+priv fn wait() -> Option<Finished> needs { Shell, std.sys.Clock } {
+    for _ in 0..500 {
+        if Shell.next() is .Some(finished) { return .Some(finished) }
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+    }
+    .None
+}
+
+priv fn outcome_of(script: str, merge: bool = true, timeout_ms: u64 = 4_000) -> Option<Outcome> needs { Shell, std.sys.Clock } {
+    if Shell.run(1, script, merge, timeout_ms) != 0 { return .None }
+    let .Some(finished) = wait() else { return .None }
+    .Some(finished.outcome.clone())
+}
+
+priv fn exit(code: i32, output: str) -> Option<Outcome> { .Some(.Exited { code, output: output.clone() }) }
+
+// One test, because the runner is shared by the whole process.
+test "scripts run, fail, time out and stop with everything they started" {
+    provide { Spawner, Shell.Live, std.sys.Clock.Live } {
+        assert Shell.open().is_some()
+        defer Shell.close()
+        assert outcome_of("printf out; printf err >&2") == exit(0, "outerr")
+        assert outcome_of("printf out; printf err >&2", false) == exit(0, "out")
+        assert outcome_of("printf no; exit 3") == exit(3, "no")
+        assert outcome_of(r"kill -9 $$") == exit(137, "")
+        let full = outcome_of("head -c 65536 /dev/zero | tr '\\0' x")
+        assert full is .Some(.Exited { code, output }) && code == 0 && output.len() == 65_536
+        assert outcome_of("head -c 65537 /dev/zero | tr '\\0' x") == .Some(.TooLong)
+        assert outcome_of("yes") == .Some(.TooLong)
+        assert outcome_of("sleep 20", true, 100) == .Some(.TimedOut)
+        // A child left behind holds the pipe open, but does not delay the result.
+        assert outcome_of("sleep 20 & printf done") == exit(0, "done")
+
+        // Results arrive for other jobs when one is cancelled.
+        assert Shell.run(2, "sleep 0.1; printf a", true, 4_000) == 0
+        assert Shell.run(3, "sleep 0.2; printf b", true, 4_000) == 0
+        Shell.cancel(2)
+        assert wait() == .Some(Finished { job: 3, outcome: .Exited { code: 0, output: "b" } })
+        assert Shell.next() == .None
+    }
+}
