@@ -126,14 +126,15 @@ static NSRect rectOf(NSDictionary *value) {
 @interface SbarView : NSView
 @property(nonatomic) NSDictionary *panel;
 @property NSVisualEffectView *blur;
+/// The `index` of an item, or -1.
 @property NSInteger hovered, pressed;
-- (void)click:(NSDictionary *)item;
+- (void)click:(NSInteger)index;
 @end
 
 @implementation SbarElement
 - (BOOL)accessibilityPerformPress {
     if (![self.item[@"interactive"] boolValue]) return NO;
-    [self.view click:self.item];
+    [self.view click:[self.item[@"index"] integerValue]];
     return YES;
 }
 @end
@@ -144,7 +145,6 @@ static NSRect rectOf(NSDictionary *value) {
 
 - (void)setPanel:(NSDictionary *)panel {
     _panel = panel;
-    self.pressed = -1;
     [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
     NSMutableArray *elements = [NSMutableArray array];
     for (NSDictionary *item in panel[@"items"]) {
@@ -174,9 +174,10 @@ static NSRect rectOf(NSDictionary *value) {
 }
 
 - (NSInteger)itemAt:(NSPoint)point {
-    NSArray *items = self.panel[@"items"];
-    for (NSUInteger i = 0; i < items.count; ++i) {
-        if ([items[i][@"interactive"] boolValue] && NSPointInRect(point, rectOf(items[i][@"frame"]))) return i;
+    for (NSDictionary *item in self.panel[@"items"]) {
+        if ([item[@"interactive"] boolValue] && NSPointInRect(point, rectOf(item[@"frame"]))) {
+            return [item[@"index"] integerValue];
+        }
     }
     return -1;
 }
@@ -200,13 +201,13 @@ static NSRect rectOf(NSDictionary *value) {
 
 - (void)mouseUp:(NSEvent *)event {
     NSInteger released = [self itemAt:[self pointOf:event]];
-    if (released >= 0 && released == self.pressed) [self click:self.panel[@"items"][released]];
+    if (released >= 0 && released == self.pressed) [self click:released];
     self.pressed = -1;
     self.needsDisplay = YES;
 }
 
-- (void)click:(NSDictionary *)item {
-    post(EVENT_CLICK, [item[@"index"] intValue], [self.panel[@"generation"] intValue]);
+- (void)click:(NSInteger)index {
+    post(EVENT_CLICK, (int32_t)index, [self.panel[@"generation"] intValue]);
 }
 
 - (void)drawSymbol:(NSDictionary *)content at:(NSPoint)origin size:(NSSize)size tint:(NSColor *)tint {
@@ -284,14 +285,14 @@ static NSRect rectOf(NSDictionary *value) {
         [background setFill];
         [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
     }
-    NSArray *items = self.panel[@"items"];
-    for (NSUInteger i = 0; i < items.count; ++i) {
-        BOOL dimmed = self.pressed == (NSInteger)i;
+    for (NSDictionary *item in self.panel[@"items"]) {
+        NSInteger index = [item[@"index"] integerValue];
+        BOOL dimmed = self.pressed == index;
         if (dimmed) {
             CGContextSaveGState(NSGraphicsContext.currentContext.CGContext);
             CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, 0.8);
         }
-        [self drawItem:items[i] hovering:self.hovered == (NSInteger)i];
+        [self drawItem:item hovering:self.hovered == index];
         if (dimmed) CGContextRestoreGState(NSGraphicsContext.currentContext.CGContext);
     }
 }

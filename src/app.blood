@@ -7,6 +7,7 @@ pub struct App {
     config_error: Option<str> = .None
     action_error: Option<str> = .None
     values: Values = Values {}
+    /// Counts configurations, since item positions mean nothing to another one.
     generation: u32 = 0
 }
 
@@ -24,6 +25,7 @@ pub fn App.reload(mut app: App) needs { Bar, std.sys.Fs } {
     match move loaded {
         .Ok(config) => {
             app.config_error = .None
+            app.generation = (app.generation + 1) % 1_000_000
             app.config = move config
             app.values.dates = format_dates(app.config)
             app.render()
@@ -45,7 +47,6 @@ pub fn load_config(path: str, allow_missing: bool) -> Configuration needs { Bar,
 }
 
 pub fn App.render(mut app: App) needs { Bar } {
-    app.generation = (app.generation + 1) % 1_000_000
     let kept: Vec<u32> = []
     let position: u64 = 0
     for screen in Bar.screens() {
@@ -60,13 +61,6 @@ pub fn App.render(mut app: App) needs { Bar } {
         kept.push(screen.id)
     }
     Bar.retain(kept)
-}
-
-pub fn App.has_clock(app: App) -> bool {
-    for item in app.config.items {
-        if item.enabled && item.kind == .Datetime { return true }
-    }
-    false
 }
 
 /// Redraws if a clock now reads differently.

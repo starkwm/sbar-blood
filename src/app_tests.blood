@@ -74,3 +74,15 @@ test "a click runs the item's action unless its panel is outdated" {
         assert fake.Control.opened().len() == 1
     }
 }
+
+test "a clock tick does not make a waiting click outdated" {
+    provide { fake.Bar, std.sys.MemFs } {
+        let app = App.new(PATH, "")?
+        let drawn = fake.Control.panels()[0].generation
+        fake.Control.set_date("12:01")
+        app.tick()
+        assert fake.Control.panels()[0].generation == drawn
+        app.reload()
+        assert fake.Control.panels()[0].generation != drawn
+    }
+}

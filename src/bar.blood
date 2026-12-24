@@ -62,7 +62,7 @@ pub struct Panel {
     pub level: str
     pub background: str
     pub radius: f64
-    /// Clicks carry this back, so one made on an outdated panel can be ignored.
+    /// Clicks carry this back, so one made under an earlier configuration can be ignored.
     pub generation: u32
     pub items: Vec<Node>
 }
