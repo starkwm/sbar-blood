@@ -77,10 +77,23 @@ pub fn layout_panel(config: Configuration, screen: Screen, looks: Vec<Look>, gen
 priv const POPUP_SPACING: f64 = 8.0
 priv const POPUP_MAX_WIDTH: f64 = 448.0
 
-/// The popover for the item at `anchor`, listing the item's children in a column.
-pub fn layout_popup(config: Configuration, anchor: u64, looks: Vec<Look>) -> Popup needs { Bar } {
-    let item = config.items[anchor]
-    let rows = measure_children(config, anchor, inherited_style(config, anchor), looks)
+/// The popover for the node with index `anchor`, one of `beside`. It lists the item's children in a
+/// column or, for an overflow button, the items missing from `beside`.
+pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks: Vec<Look>) -> Popup needs { Bar } {
+    let text = ""
+    let rows: Vec<Placed> = []
+    if anchor < config.items.len() {
+        text = own(config.items[anchor].popup, "")
+        rows = measure_children(config, anchor, inherited_style(config, anchor), looks)
+    } else {
+        for entry in measure_section(config, SECTIONS[anchor - config.items.len()], looks) {
+            let shown = config.items[entry.index].kind == .Spacer
+            for node in beside {
+                if node.index == entry.index { shown = true }
+            }
+            if !shown { rows.push(entry.clone()) }
+        }
+    }
     let nodes: Vec<Node> = []
     let width: f64 = 0.0
     let y: f64 = 0.0
@@ -98,7 +111,7 @@ pub fn layout_popup(config: Configuration, anchor: u64, looks: Vec<Look>) -> Pop
         anchor
         above: config.bar.position == .Bottom
         generation: 0
-        text: own(item.popup, "")
+        text
         error: ""
         width
         height: y
@@ -113,6 +126,61 @@ priv fn inherited_style(config: Configuration, index: u64) -> ItemStyle {
     if config.items[parent].kind == .Group { resolve(config.items[parent].child_style, outer) } else { outer }
 }
 
+/// In the order of their overflow buttons, whose nodes have the indexes after the last item's.
+pub const SECTIONS: [Section; 3] = [Section.Left, Section.Center, Section.Right]
+priv const OVERFLOW_WIDTH: f64 = 28.0
+/// How far an item with text of its own shrinks before it moves to the overflow menu.
+priv const SMALLEST_SCALE: f64 = 0.8
+
+/// The section's items, without those that are hidden.
+priv fn measure_section(config: Configuration, section: Section, looks: Vec<Look>) -> Vec<Placed> needs { Bar } {
+    let placed: Vec<Placed> = []
+    for i in 0..config.items.len() {
+        if config.items[i].parent.is_some() || config.items[i].section != section { continue }
+        if measure_item(config, i, config.theme.item_style, looks) is .Some(entry) { placed.push(entry.clone()) }
+    }
+    placed
+}
+
+/// Whether the item can shrink: its text can be any length, and nothing fixes its width.
+priv fn is_flexible(config: Configuration, entry: Placed) -> bool {
+    match config.items[entry.index].kind {
+        .Text | .FrontApplication | .Command => entry.style.width.is_none()
+        _ => false
+    }
+}
+
+/// The least width the items take, with spacing.
+priv fn least_width(config: Configuration, placed: Vec<Placed>) -> f64 {
+    let total = total_width(placed, config.theme.item_spacing)
+    for entry in placed {
+        if is_flexible(config, entry) {
+            let least = (entry.width * SMALLEST_SCALE).max(entry.style.min_width ?? 0.0)
+            total -= at_least_zero(entry.width - least)
+        }
+    }
+    total
+}
+
+/// Shrinks flexible items until all fit. `least_width` must already fit.
+priv fn shrink(config: Configuration, available: f64, mut placed: Vec<Placed>) needs { Bar } {
+    let excess = total_width(placed, config.theme.item_spacing) - available
+    if excess <= 0.0 { return }
+    let slack = total_width(placed, config.theme.item_spacing) - least_width(config, placed)
+    for entry in mut placed {
+        if !is_flexible(config, entry) { continue }
+        let least = (entry.width * SMALLEST_SCALE).max(entry.style.min_width ?? 0.0)
+        let width = entry.width - at_least_zero(entry.width - least) * (excess / slack)
+        let padding = entry.width - entry.size.width
+        let scale = ((width - padding) / entry.size.width).max(SMALLEST_SCALE).min(1.0)
+        entry.content.font_size *= scale
+        entry.content.symbol_size *= scale
+        entry.size = Bar.measure(entry.content)
+        entry.size.width = entry.size.width.min(at_least_zero(width - padding))
+        entry.width = width
+    }
+}
+
 /// Places one region's items. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
 priv fn place_section(
     config: Configuration,
@@ -125,22 +193,18 @@ priv fn place_section(
 ) needs { Bar } {
     let theme = config.theme
     let available = area.1 - area.0
-    let placed: Vec<Placed> = []
-    let i: u64 = 0
-    while i < config.items.len() {
-        let item = config.items[i]
-        if item.parent.is_none() && item.section == section {
-            if measure_item(config, i, theme.item_style, looks) is .Some(entry) { placed.push(entry.clone()) }
-        }
-        i += 1
-    }
-    while placed.len() > 1 && total_width(placed, theme.item_spacing) > available {
+    let placed = measure_section(config, section, looks)
+    let room = available
+    let overflowing = false
+    while !placed.is_empty() && least_width(config, placed) > room {
+        overflowing = true
         drop_least_important(config.items, mut placed)
+        room = available - OVERFLOW_WIDTH - if placed.is_empty() { 0.0 } else { theme.item_spacing }
     }
-    if placed.is_empty() { return }
-    if placed.len() == 1 { placed[0].width = placed[0].width.min(available) }
+    if placed.is_empty() && !overflowing { return }
+    shrink(config, room, mut placed)
 
-    let spare = at_least_zero(available - total_width(placed, theme.item_spacing))
+    let spare = at_least_zero(room - total_width(placed, theme.item_spacing))
     let spacers: f64 = 0.0
     for entry in placed {
         if config.items[entry.index].kind == .Spacer { spacers += 1.0 }
@@ -151,6 +215,34 @@ priv fn place_section(
         let extra = if config.items[entry.index].kind == .Spacer { spare / spacers } else { 0.0 }
         add_nodes(config, entry, x, height / 2.0, limit, mut nodes)
         x += entry.width + extra + theme.item_spacing
+    }
+    if overflowing { nodes.push(overflow_button(config, section, std.f64.round(x), height / 2.0, limit)) }
+}
+
+priv fn overflow_button(config: Configuration, section: Section, x: f64, middle: f64, limit: f64) -> Node {
+    let style = config.theme.item_style
+    let height = limit.min(24.0)
+    let position: u64 = match section {
+        .Left => 0
+        .Center => 1
+        .Right => 2
+    }
+    let frame = Frame { x, y: middle - height / 2.0, width: OVERFLOW_WIDTH, height }
+    Node {
+        index: config.items.len() + position
+        label: "More bar items"
+        frame
+        inner: frame
+        content: Content { symbol: "ellipsis" }
+        alignment: "center"
+        tint: own(style.tint, "")
+        hover_tint: own(style.hover_tint, "")
+        background: ""
+        hover_background: own(style.hover_background, "")
+        radius: style.corner_radius ?? 0.0
+        interactive: true
+        divider: false
+        group: false
     }
 }
 

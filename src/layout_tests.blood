@@ -43,17 +43,38 @@ test "center and right items stay right of the notch" {
     }
 }
 
-test "a full section drops its lowest-priority items" {
+test "a full section moves its lowest-priority items to the overflow menu" {
     provide { fake.Bar } {
         let wide = "aaaaaaaaaaaaaaaaaaaa"
-        let panel = panel_of("""
+        let items = """
 {"left": [
-            {"id": "a", "type": "text", "text": "$wide", "priority": 2},
-            {"id": "b", "type": "text", "text": "$wide"},
-            {"id": "c", "type": "text", "text": "$wide", "priority": 1}
-        ]}
-""", Bar.screens()[0].clone())?
-        assert [node.index for node in panel.items] == [0, 2]
+            {"id": "a", "type": "text", "text": "$wide", "priority": 2, "style": {"width": 200}},
+            {"id": "b", "type": "text", "text": "$wide", "style": {"width": 200}},
+            {"id": "c", "type": "text", "text": "$wide", "style": {"width": 200}}
+        ], "right": [{"id": "d", "type": "text", "text": "ab"}]}
+"""
+        let screen = Bar.screens()[0].clone()
+        let all = panel_of(items, Screen { frame: Frame { width: 1300.0, ..screen.frame }, ..screen.clone() })?
+        assert [node.index for node in all.items] == [0, 1, 2, 3]
+        // Beside a center section the left one has 490 points.
+        let some = panel_of(items.replace("\"right\"", "\"center\""), Screen { frame: Frame { width: 1500.0, ..screen.frame }, ..screen })?
+        assert [node.index for node in some.items] == [0, 1, 4, 3]
+        assert some.items[2].label == "More bar items"
+        assert some.items[2].frame.x == 420.0
+        assert some.items[2].interactive
+    }
+}
+
+test "text shrinks a little before it overflows" {
+    provide { fake.Bar } {
+        // 22 bytes make 220 points, and the left region is half the bar.
+        let items = "{\"left\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"aaaaaaaaaaaaaaaaaaaaaa\"}]}"
+        let screen = Bar.screens()[0].clone()
+        let fitted = panel_of(items, Screen { frame: Frame { width: 360.0, ..screen.frame }, ..screen.clone() })?
+        assert fitted.items[0].frame.width == 180.0
+        assert fitted.items[0].content.font_size < 13.0
+        let full = panel_of(items, Screen { frame: Frame { width: 340.0, ..screen.frame }, ..screen })?
+        assert [node.label.clone() for node in full.items] == ["More bar items"]
     }
 }
 

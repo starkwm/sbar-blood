@@ -35,6 +35,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
 - **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
+- **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
@@ -43,7 +44,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 
 ## Differences from sbar
 
-- Items that do not fit are dropped by priority, without an overflow menu.
+- The overflow button uses the theme's item colors.
 - `query` returns the configuration as written, without filling in defaults.
 - `query --diagnostics` has no event history, and does not report a click command's exit status.
 - Click commands have no time limit.

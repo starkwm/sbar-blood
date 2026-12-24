@@ -368,3 +368,27 @@ test "a manual item takes the first reading, then waits for a trigger" {
         assert labels() == ["Offline", "Offline"]
     }
 }
+
+priv const OVERFLOWING: str = """
+{"id": "a", "type": "text", "text": "a", "priority": 1, "style": {"width": 400}},
+{"id": "b", "type": "text", "text": "b", "style": {"width": 400}, "popup": "Details"},
+{"id": "s", "type": "spacer"}
+"""
+
+test "the overflow button lists the items that do not fit, and closes once they do" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items(OVERFLOWING)?
+        let app = App.new(PATH, "")?
+        assert labels() == ["a", "More bar items"]
+        app.click(1, 0, 3, app.generation)
+        assert [node.label.clone() for node in fake.Control.popups()[0].items] == ["b"]
+        app.click(1, 1, 1, app.generation)
+        assert [popup.text.clone() for popup in fake.Control.popups()] == ["", "Details"]
+
+        let screen = Bar.screens()[0].clone()
+        fake.Control.set_screens([Screen { frame: Frame { width: 1700.0, ..screen.frame }, ..screen }])
+        app.render()
+        assert labels() == ["a", "b"]
+        assert fake.Control.popups().is_empty()
+    }
+}

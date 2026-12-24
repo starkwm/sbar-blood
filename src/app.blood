@@ -125,7 +125,7 @@ priv fn App.render_popups(mut app: App, anchors: Vec<Node>) needs { Bar } {
             return
         }
         depth += 1
-        let popup = layout_popup(app.config, index, app.looks)
+        let popup = layout_popup(app.config, index, nodes, app.looks)
         popup.display = app.popup_display
         popup.depth = depth
         popup.generation = app.generation
@@ -447,14 +447,18 @@ pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
 pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, std.sys.Env, std.sys.Process } {
-    if generation != app.generation || index >= app.config.items.len() || depth > app.open.len() { return }
+    if generation != app.generation || index >= app.config.items.len() + SECTIONS.len() || depth > app.open.len() { return }
     if depth == 0 && display != app.popup_display { app.close_popups(0) }
     let was_open = depth < app.open.len() && app.open[depth] == index
     app.close_popups(depth)
 
-    let item = app.config.items[index].clone()
-    if item.action is .Some(action) { app.action_error = run_action(action) }
-    if item.opens_popup() && !was_open {
+    let opens = true
+    if index < app.config.items.len() {
+        let item = app.config.items[index].clone()
+        if item.action is .Some(action) { app.action_error = run_action(action) }
+        opens = item.opens_popup()
+    }
+    if opens && !was_open {
         app.open.push(index)
         app.popup_display = display
     }

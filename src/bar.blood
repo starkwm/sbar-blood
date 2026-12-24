@@ -38,7 +38,7 @@ pub struct Screen {
 /// One drawn item, in top-left panel coordinates. Colors are hex; empty means the default.
 @derive(Eq, std.Json)
 pub struct Node {
-    /// Position in `Configuration.items`, reported by clicks.
+    /// Position in `Configuration.items`, or past its end for an overflow button. Reported by clicks.
     pub index: u64
     pub label: str
     pub frame: Frame
