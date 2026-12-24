@@ -3,9 +3,10 @@ Lock {
     LockedDep {
       name: "configuration"
       url: "https://github.com/starkwm/stark-blood.git"
-      version: "0.1.0"
-      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
-      hash: "blake3:48b6ce7004c12a17402a4e3adec36822ba702ce17b10e0901451caf742f32650"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "1b8a64216338de21353de3c9e19638aca1ee0c74"
+      hash: "blake3:76730c88a8fadab4703c09d83bd237f45fdff10b1a1be41165d19b34a9603f25"
       path: "pkg/configuration"
       caps: [.Fs]
       allow_ffi: true
@@ -13,9 +14,10 @@ Lock {
     LockedDep {
       name: "ipc"
       url: "https://github.com/starkwm/stark-blood.git"
-      version: "0.1.0"
-      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
-      hash: "blake3:36f85b481de5d715397b0b8d0661ed7cd9eadcb54e35bc0567f88aad27e602c3"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "1b8a64216338de21353de3c9e19638aca1ee0c74"
+      hash: "blake3:f7a8367f70a3e1ad96590ffa250e419296fbd167bc600cf1c15832d454ccc808"
       path: "pkg/ipc"
       caps: [.Clock, .Fs, .Net]
       allow_ffi: true
@@ -23,9 +25,10 @@ Lock {
     LockedDep {
       name: "macos"
       url: "https://github.com/starkwm/stark-blood.git"
-      version: "0.3.0"
-      commit: "f1d3fe870e284a6044275e7f6323d425633f9313"
-      hash: "blake3:6fbcd3dad9407443ee8e7cadda9af2464917ab45be129a7813260e21d69e214c"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "1b8a64216338de21353de3c9e19638aca1ee0c74"
+      hash: "blake3:6a759f9d870c254441e514213085aac59c7df15fcd599d26ef6bddc434b6c755"
       path: "pkg/macos"
       allow_ffi: true
       allow_callbacks: ["stark_macos_app_changed", "stark_macos_layout_changed", "stark_macos_ready", "stark_macos_tap"]
