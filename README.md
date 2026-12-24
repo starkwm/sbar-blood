@@ -1,3 +1,7 @@
+<p align="center">
+    <img src="docs/sbar-blood-banner.png" alt="sbar-blood" width="600">
+</p>
+
 # sbar-blood
 
 Experimental [Blood](https://blood-lang.org) port of [sbar](https://github.com/starkwm/sbar), the status bar for macOS. For everyday use, install sbar.
