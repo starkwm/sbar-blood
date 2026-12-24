@@ -11,7 +11,7 @@ This is a minimal version. It reads sbar's configuration format, but reports an 
 ## Requirements
 
 - Apple silicon Mac with macOS 26 or later
-- Blood 0.0.20
+- Blood 0.0.22
 
 ## Usage
 

@@ -18,7 +18,7 @@ jobs:
       - name: Set up Blood
         uses: starkwm/workflows/.github/actions/setup-blood@9312f94dd848fef319b563eaf98c070cf1a774f6
         with:
-          version: 0.0.20
+          version: 0.0.22
       - name: Fetch dependencies
         run: blood pkg fetch
       - name: Check
