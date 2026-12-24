@@ -61,5 +61,5 @@ Package {
             allow_ffi: true
         }
     ]
-    toolchain: "0.0.20"
+    toolchain: "0.0.22"
 }
