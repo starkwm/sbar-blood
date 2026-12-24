@@ -44,7 +44,10 @@
             "text": "",
             "microphone": { "hideWhenUnavailable": true, "tints": { "muted": "#F38BA8" } }
           },
-          { "id": "battery", "type": "battery" }
+          { "id": "battery", "type": "battery" },
+          { "id": "thermal", "type": "thermal" },
+          { "id": "recording", "type": "privacy", "privacy": { "hideWhenIdle": true } },
+          { "id": "camera", "type": "privacy", "privacy": { "sensor": "camera", "hideWhenIdle": true } }
         ]
       },
       {
@@ -90,6 +93,8 @@
             "text": "{{#active}}Awake {{remaining}}{{/active}}{{^active}}Keep awake{{/active}}",
             "keepAwake": { "duration": "1h", "tints": { "on": "#F9E2AF" } }
           },
+          { "id": "input", "type": "inputSource", "text": "{{name}}", "inputSource": { "hideWhenSingle": true } },
+          { "id": "vpn", "type": "vpn", "vpn": { "tints": { "connected": "#A6E3A1", "unavailable": "#F38BA8" } } },
           { "id": "output", "type": "audioDevice" },
           {
             "id": "bluetooth",

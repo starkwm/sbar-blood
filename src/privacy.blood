@@ -1,0 +1,26 @@
+/// How privacy items look, with the colors of the indicators in the menu bar.
+namespace sbar
+
+fn present_privacy(item: Item, settings: PrivacySettings, privacy: Privacy, mut fields: Vec<Field>) -> Look {
+    let used = if settings.camera { privacy.camera } else { privacy.microphone }
+    let sensor = if settings.camera { "Camera" } else { "Microphone" }
+    let glyph = if settings.camera { "video" } else { "mic" }
+    let (status, label, appearance, standard): (str, str, Appearance, str) = match used {
+        .Active => ("active", "$sensor in use", settings.active.clone(), "$glyph.fill")
+        .Idle => ("idle", "$sensor not in use", settings.idle.clone(), glyph)
+        .Unavailable => ("unavailable", "$sensor status unavailable", settings.unavailable.clone(), "$glyph.slash")
+    }
+    fields.push(Field { name: "status", value: status })
+    fields.push(flag("active", used == .Active))
+    fields.push(flag("available", used != .Unavailable))
+    fields.push(flag("microphone", privacy.microphone == .Active))
+    fields.push(flag("camera", privacy.camera == .Active))
+    let tint = appearance.tint.clone()
+    if used == .Active && tint.is_none() { tint = .Some(if settings.camera { "#30D158" } else { "#FF9F0A" }) }
+    Look {
+        label
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint
+        hidden: settings.hide_when_idle && used == .Idle
+    }
+}

@@ -1,0 +1,76 @@
+/// How VPN items look, with sbar's default symbols and wording.
+namespace sbar
+
+priv fn vpn_status_name(status: VpnStatus) -> str {
+    match status {
+        .Connecting => "connecting"
+        .Connected => "connected"
+        .Disconnecting => "disconnecting"
+        .Disconnected => "disconnected"
+        .Unavailable => "unavailable"
+    }
+}
+
+/// The status that says the most about several services.
+priv fn overall(services: Option<Vec<VpnService>>) -> VpnStatus {
+    let .Some(found) = services else { return .Unavailable }
+    let order: Vec<VpnStatus> = [.Unavailable, .Connected, .Connecting, .Disconnecting]
+    for status in order {
+        for service in found {
+            if service.status == status { return status }
+        }
+    }
+    .Disconnected
+}
+
+fn present_vpn(
+    item: Item,
+    settings: VpnSettings,
+    found: Option<Vec<VpnService>>,
+    mut fields: Vec<Field>,
+    mut entries: Vec<Entry>,
+) -> Look {
+    let status = overall(found)
+    let services: Vec<VpnService> = if found is .Some(known) { known.clone() } else { [] }
+    services.sort_by { a, b => if a.name == b.name { a.id.cmp(b.id) } else { a.name.cmp(b.name) } }
+    let shown: Vec<str> = []
+    for index in 0..services.len() {
+        let service = services[index]
+        let name = if service.name.trim().is_empty() { "VPN" } else { tidy(service.name) }
+        let state = vpn_status_name(service.status)
+        if service.status != .Disconnected { shown.push("$name $state") }
+        entries.push(Entry {
+            fields: [
+                Field { name: "name", value: name.clone() },
+                Field { name: "serviceId", value: service.id.clone() },
+                Field { name: "status", value: state.clone() },
+                flag("connected", service.status == .Connected),
+                flag("available", service.status != .Unavailable),
+                Field { name: "index", value: "${index + 1}" },
+                Field { name: "value", value: "$name $state" },
+            ]
+        })
+    }
+    fields.push(Field { name: "status", value: vpn_status_name(status) })
+    let names = [service.name.clone() for service in services if service.status != .Disconnected]
+    fields.push(Field { name: "names", value: std.text.join(names, ", ") })
+    fields.push(flag("connected", status == .Connected))
+    fields.push(flag("available", found.is_some()))
+    fields.push(Field { name: "total", value: "${services.len()}" })
+
+    let (appearance, standard): (Appearance, str) = match status {
+        .Connecting => (settings.connecting.clone(), "arrow.triangle.2.circlepath")
+        .Connected => (settings.connected.clone(), "lock.shield.fill")
+        .Disconnecting => (settings.disconnecting.clone(), "arrow.triangle.2.circlepath")
+        .Disconnected => (settings.disconnected.clone(), "lock.shield")
+        .Unavailable => (settings.unavailable.clone(), "exclamationmark.shield")
+    }
+    let text = if shown.is_empty() { "VPN ${vpn_status_name(status)}" } else { std.text.join(shown, ", ") }
+    Look {
+        text: text.clone()
+        label: text
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_disconnected && status == .Disconnected
+    }
+}

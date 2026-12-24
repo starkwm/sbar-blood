@@ -69,11 +69,9 @@ static int32_t copy_name(AudioObjectID device, uint8_t *out, size_t capacity) {
     CFStringRef name = NULL;
     UInt32 size = sizeof name;
     if (AudioObjectGetPropertyData(device, &name_property, 0, NULL, &size, &name) != noErr || !name) return -1;
-    CFIndex used = 0;
-    CFStringGetBytes(name, CFRangeMake(0, CFStringGetLength(name)), kCFStringEncodingUTF8, '?', false, out,
-        (CFIndex)capacity, &used);
+    int32_t length = (int32_t)copy_string(name, out, capacity);
     CFRelease(name);
-    return (int32_t)used;
+    return length;
 }
 
 // Watching

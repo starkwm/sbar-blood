@@ -1,0 +1,30 @@
+/// How thermal items look, with sbar's default symbols, colors and wording.
+namespace sbar
+
+priv const YELLOW: str = "#FFD60A"
+
+fn present_thermal(item: Item, settings: ThermalSettings, thermal: Thermal, mut fields: Vec<Field>) -> Look {
+    let nominal = thermal.status == .Nominal
+    let (status, name, appearance, standard, color): (str, str, Appearance, str, Option<str>) = match thermal.status {
+        .Nominal => if thermal.low_power {
+            ("nominal", "Nominal", settings.low_power.clone(), "leaf.fill", .Some(YELLOW))
+        } else {
+            ("nominal", "Nominal", settings.nominal.clone(), "thermometer.low", .None)
+        }
+        .Fair => ("fair", "Fair", settings.fair.clone(), "thermometer.medium", .Some(YELLOW))
+        .Serious => ("serious", "Serious", settings.serious.clone(), "thermometer.high", .Some("#FF9F0A"))
+        .Critical => ("critical", "Critical", settings.critical.clone(), "flame.fill", .Some("#FF453A"))
+    }
+    fields.push(Field { name: "status", value: status })
+    fields.push(flag("nominal", nominal))
+    fields.push(flag("throttled", thermal.status == .Serious || thermal.status == .Critical))
+    fields.push(flag("lowPower", thermal.low_power))
+    let text = if !thermal.low_power { name } else if nominal { "Low Power" } else { "$name · Low Power" }
+    Look {
+        text: text.clone()
+        label: "Thermal state: $text"
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: if appearance.tint.is_some() { appearance.tint.clone() } else { color }
+        hidden: settings.hide_when_nominal && nominal && !thermal.low_power
+    }
+}

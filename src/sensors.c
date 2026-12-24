@@ -20,7 +20,17 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { WATCH_BATTERY = 1, WATCH_AUDIO = 2, WATCH_NETWORK = 4, WATCH_MEDIA = 8, WATCH_BLUETOOTH = 16 };
+enum {
+    WATCH_BATTERY = 1,
+    WATCH_AUDIO = 2,
+    WATCH_NETWORK = 4,
+    WATCH_MEDIA = 8,
+    WATCH_BLUETOOTH = 16,
+    WATCH_PRIVACY = 32,
+    WATCH_INPUT_SOURCE = 64,
+    WATCH_VPN = 128,
+    WATCH_THERMAL = 256,
+};
 /// Matches `Connection` in sensors.blood, with -1 for not known yet.
 enum { UNKNOWN = -1, WIFI, ETHERNET, CELLULAR, OTHER, OFFLINE };
 
@@ -284,10 +294,7 @@ static CFStringRef players[2] = {CFSTR("com.apple.Music.playerInfo"), CFSTR("com
 static int32_t copy_field(CFDictionaryRef info, CFStringRef key, uint8_t *out) {
     CFTypeRef value = info ? CFDictionaryGetValue(info, key) : NULL;
     if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return -1;
-    CFIndex used = 0;
-    CFStringGetBytes(value, CFRangeMake(0, CFStringGetLength(value)), kCFStringEncodingUTF8, '?', false, out,
-        FIELD_BYTES, &used);
-    return (int32_t)used;
+    return (int32_t)copy_string(value, out, FIELD_BYTES);
 }
 
 static void playback_changed(
@@ -357,6 +364,10 @@ void sbar_sensors_watch(uint32_t wanted) {
     if (changed & WATCH_NETWORK) watch_network((wanted & WATCH_NETWORK) != 0);
     if (changed & WATCH_MEDIA) watch_media((wanted & WATCH_MEDIA) != 0);
     if (changed & WATCH_BLUETOOTH) sbar_watch_bluetooth((wanted & WATCH_BLUETOOTH) != 0);
+    if (changed & WATCH_PRIVACY) sbar_watch_privacy((wanted & WATCH_PRIVACY) != 0);
+    if (changed & WATCH_INPUT_SOURCE) sbar_watch_input_source((wanted & WATCH_INPUT_SOURCE) != 0);
+    if (changed & WATCH_VPN) sbar_watch_vpn((wanted & WATCH_VPN) != 0);
+    if (changed & WATCH_THERMAL) sbar_watch_thermal((wanted & WATCH_THERMAL) != 0);
 }
 
 /// Returns whether anything changed since the last call.

@@ -1,0 +1,33 @@
+namespace sbar
+
+priv fn source(id: str, language: str) -> InputSource { InputSource { id: id.clone(), name: "Name of $id", language: language.clone() } }
+
+test "an input source shows its language, or its name without one" {
+    provide { fake.Bar } {
+        let settings = ",\"inputSource\":{\"hideWhenSingle\":true}"
+        for (language, text) in [("en-GB", "EN"), ("zh_Hans", "ZH"), ("fr", "FR"), ("", "Name of a")] {
+            let only = InputSources { current: .Some(source("a", language)), enabled: [source("a", language)] }
+            let shown = look("inputSource", settings, .InputSource(only))?
+            assert shown.text == text
+            assert shown.label == "Input source: Name of a"
+            assert shown.hidden
+        }
+        let none = look("inputSource", settings, .InputSource(InputSources {}))?
+        assert none.text == "Unavailable"
+        assert !none.hidden
+        // The ID is the source's, not the item's.
+        let two = InputSources { current: .Some(source("b", "fr")), enabled: [source("a", ""), source("b", "fr")] }
+        assert look("inputSource", ",\"text\":\"{{id}} {{count}} {{value}}\"", .InputSource(two))?.text == "b 2 FR"
+    }
+}
+
+test "the next input source goes round, and an unlisted one leads to the first" {
+    let sources = InputSources { current: .Some(source("c", "")), enabled: [source("a", ""), source("b", ""), source("c", "")] }
+    assert sources.neighbor(true) == .Some(source("a", ""))
+    assert sources.neighbor(false) == .Some(source("b", ""))
+    sources.current = .Some(source("a", ""))
+    assert sources.neighbor(false) == .Some(source("c", ""))
+    sources.current = .Some(source("palette", ""))
+    assert sources.neighbor(false) == .Some(source("a", ""))
+    assert (InputSources {}).neighbor(true) == .None
+}

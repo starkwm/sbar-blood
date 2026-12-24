@@ -1,5 +1,5 @@
-/// Power, sound, network, Bluetooth, CPU, memory, disk and playback readings from macOS, and the few of
-/// them that a click can change.
+/// What the items show of the Mac itself, such as its power, sound and network, and the few of these
+/// readings that a click can change.
 namespace sbar
 
 /// `percentage` is `.None` on a Mac without a battery.
@@ -43,6 +43,33 @@ pub struct BluetoothDevice { pub address: str, pub name: str, pub battery: Optio
 @derive(Eq, Show)
 pub struct Bluetooth { pub status: BluetoothStatus, pub devices: Vec<BluetoothDevice> = [] }
 
+/// Whether anything uses a microphone or camera.
+@derive(Copy, Eq, Show)
+pub enum SensorUse { Active, Idle, Unavailable }
+
+@derive(Copy, Eq, Show)
+pub struct Privacy { pub microphone: SensorUse, pub camera: SensorUse }
+
+/// A keyboard layout or input method. `language` is its first, such as `en-GB`, or empty.
+@derive(Eq, Show)
+pub struct InputSource { pub id: str, pub name: str, pub language: str = "" }
+
+/// `enabled` has those that can be selected, in the order of the Input menu.
+@derive(Eq, Show)
+pub struct InputSources { pub current: Option<InputSource> = .None, pub enabled: Vec<InputSource> = [] }
+
+@derive(Copy, Eq, Show)
+pub enum VpnStatus { Connecting, Connected, Disconnecting, Disconnected, Unavailable }
+
+@derive(Eq, Show)
+pub struct VpnService { pub id: str, pub name: str, pub status: VpnStatus }
+
+@derive(Copy, Eq, Show)
+pub enum ThermalStatus { Nominal, Fair, Serious, Critical }
+
+@derive(Copy, Eq, Show)
+pub struct Thermal { pub status: ThermalStatus, pub low_power: bool = false }
+
 /// The kind of network the Mac is using.
 @derive(Copy, Eq, Show)
 pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
@@ -60,6 +87,10 @@ pub struct Watched {
     pub media: bool = false
     /// Watching this asks for access to Bluetooth the first time.
     pub bluetooth: bool = false
+    pub privacy: bool = false
+    pub input_source: bool = false
+    pub vpn: bool = false
+    pub thermal: bool = false
 }
 
 /// Memory in bytes. `used` is active, wired and compressed memory.
@@ -109,6 +140,13 @@ pub service Sensors {
     fn set_microphone_level(device: u32, level: f64) -> bool
     /// `.None` until macOS first reports it, which can wait for access.
     fn bluetooth() -> Option<Bluetooth>
+    fn privacy() -> Privacy
+    fn input_sources() -> InputSources
+    /// Selects the enabled input source with this ID. Returns whether that worked.
+    fn select_input_source(id: str) -> bool
+    /// `.None` when the services could not be read.
+    fn vpn() -> Option<Vec<VpnService>>
+    fn thermal() -> Thermal
     /// Keeps the Mac from sleeping when idle, replacing what an earlier call asked for. `display` keeps its
     /// display on too. Returns whether that worked.
     fn stay_awake(display: bool) -> bool
@@ -156,6 +194,14 @@ pub struct MicrophoneResult {
 @repr(C) @derive(Copy)
 pub struct BluetoothResult { address: u32 = 0, name: u32 = 0, battery: i32 = 0 }
 
+/// Matches `InputSourceResult` in input_source.c.
+@repr(C) @derive(Copy)
+pub struct InputSourceResult { id: u32 = 0, name: u32 = 0, language: u32 = 0 }
+
+/// Matches `VpnResult` in vpn.c.
+@repr(C) @derive(Copy)
+pub struct VpnResult { id: u32 = 0, name: u32 = 0, status: i32 = 0 }
+
 pub extern service SensorKit {
     fn open() -> i32 = "sbar_sensors_open"
     fn watch(wanted: u32) = "sbar_sensors_watch"
@@ -168,6 +214,12 @@ pub extern service SensorKit {
     fn set_microphone_level(device: u32, level: f64) -> i32 = "sbar_microphone_level"
     fn bluetooth() -> i32 = "sbar_bluetooth"
     fn bluetooth_device(index: u32, mut result: BluetoothResult, mut out: [u8]) -> i32 = "sbar_bluetooth_device"
+    fn privacy(mut microphone: i32, mut camera: i32) = "sbar_privacy"
+    fn input_source(index: i32, mut result: InputSourceResult, mut out: [u8]) -> i32 = "sbar_input_source"
+    fn select_input_source(id: [u8]) -> i32 = "sbar_input_source_select"
+    fn vpn() -> i32 = "sbar_vpn"
+    fn vpn_service(index: u32, mut result: VpnResult, mut out: [u8]) = "sbar_vpn_service"
+    fn thermal(mut low_power: i32) -> i32 = "sbar_thermal"
     fn keep_awake(on: i32, display: i32) -> i32 = "sbar_keep_awake"
     fn network() -> i32 = "sbar_network"
     fn cpu(mut busy: u32, mut idle: u32) -> i32 = "sbar_cpu"
@@ -210,6 +262,25 @@ priv fn read_device(input: bool) -> AudioDevice needs { SensorKit } {
     .Named(std.text.from_utf8_lossy(out.slice(0, length.to_u64())))
 }
 
+priv fn sensor_use(code: i32) -> SensorUse {
+    match code {
+        0 => .Active
+        1 => .Idle
+        _ => .Unavailable
+    }
+}
+
+/// Reads the input source at `index`, or the selected one for -1, and what `SensorKit` returned.
+priv fn read_input_source(index: i32) -> (i32, InputSource) needs { SensorKit } {
+    let result = InputSourceResult {}
+    let out = text_buffer()
+    let found = SensorKit.input_source(index, mut result, mut out.items.slice_mut(0, TEXT_BYTES))
+    let at: u64 = 0
+    let id = take_text(out, mut at, result.id.to_u64())
+    let name = take_text(out, mut at, result.name.to_u64())
+    (found, InputSource { id, name, language: take_text(out, mut at, result.language.to_u64()) })
+}
+
 /// Reads a line of `name index received sent`.
 priv fn parse_interface(line: str) -> InterfaceBytes fails { std.Malformed, std.Overflow } {
     let parts = line.split(" ")
@@ -233,6 +304,10 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         if readings.network { wanted += 4 }
         if readings.media { wanted += 8 }
         if readings.bluetooth { wanted += 16 }
+        if readings.privacy { wanted += 32 }
+        if readings.input_source { wanted += 64 }
+        if readings.vpn { wanted += 128 }
+        if readings.thermal { wanted += 256 }
         SensorKit.watch(wanted)
     }
     fn changed() -> bool { SensorKit.changed() != 0 }
@@ -286,6 +361,58 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
             devices.push(BluetoothDevice { address, name, battery: known(result.battery) })
         }
         .Some(Bluetooth { status, devices })
+    }
+    fn privacy() -> Privacy {
+        let microphone: i32 = 0
+        let camera: i32 = 0
+        SensorKit.privacy(mut microphone, mut camera)
+        Privacy { microphone: sensor_use(microphone), camera: sensor_use(camera) }
+    }
+    fn input_sources() -> InputSources {
+        let sources = InputSources {}
+        let (selected, current) = read_input_source(-1)
+        if selected == 1 { sources.current = .Some(current) }
+        let index: i32 = 0
+        while true {
+            let (found, source) = read_input_source(index)
+            if found == 0 { break }
+            if found == 1 { sources.enabled.push(source) }
+            index += 1
+        }
+        sources
+    }
+    fn select_input_source(id: str) -> bool { SensorKit.select_input_source(std.bytes.of_str(id)) != 0 }
+    fn vpn() -> Option<Vec<VpnService>> {
+        let count = SensorKit.vpn()
+        if count < 0 { return .None }
+        let services: Vec<VpnService> = []
+        for index in 0..count {
+            let result = VpnResult {}
+            let out = text_buffer()
+            SensorKit.vpn_service(index.to_u32(), mut result, mut out.items.slice_mut(0, TEXT_BYTES))
+            let at: u64 = 0
+            let id = take_text(out, mut at, result.id.to_u64())
+            let name = take_text(out, mut at, result.name.to_u64())
+            let status = match result.status {
+                0 => VpnStatus.Connecting
+                1 => VpnStatus.Connected
+                2 => VpnStatus.Disconnecting
+                3 => VpnStatus.Disconnected
+                _ => VpnStatus.Unavailable
+            }
+            services.push(VpnService { id, name, status })
+        }
+        .Some(services)
+    }
+    fn thermal() -> Thermal {
+        let low_power: i32 = 0
+        let status = match SensorKit.thermal(mut low_power) {
+            0 => ThermalStatus.Nominal
+            1 => ThermalStatus.Fair
+            2 => ThermalStatus.Serious
+            _ => ThermalStatus.Critical
+        }
+        Thermal { status, low_power: low_power != 0 }
     }
     fn stay_awake(display: bool) -> bool { SensorKit.keep_awake(1, if display { 1 } else { 0 }) != 0 }
     fn allow_sleep() { let _ = SensorKit.keep_awake(0, 0) }

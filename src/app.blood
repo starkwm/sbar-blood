@@ -21,6 +21,11 @@ pub struct App {
     /// What inputs without a mute control were at before they were muted.
     levels: Vec<SavedLevel> = []
     bluetooth: Option<Bluetooth> = .None
+    privacy: Option<Privacy> = .None
+    input_sources: Option<InputSources> = .None
+    /// The inner one is `.None` when the services could not be read.
+    vpn: Option<Option<Vec<VpnService>>> = .None
+    thermal: Option<Thermal> = .None
     cpu: CpuHistory = CpuHistory {}
     memory: Option<Memory> = .None
     throughput: Throughput = Throughput {}
@@ -262,6 +267,10 @@ priv fn App.live(app: App, item: Item) -> Reading {
         }
         .Microphone => if app.microphone is .Some(found) { .Microphone(found.clone()) } else { .None }
         .KeepAwake => if app.keep_awake is .Some(session) { .KeepAwake(session) } else { .None }
+        .Privacy => if app.privacy is .Some(privacy) { .Privacy(privacy) } else { .None }
+        .InputSource => if app.input_sources is .Some(sources) { .InputSource(sources.clone()) } else { .None }
+        .Vpn => if app.vpn is .Some(services) { .Vpn(services.clone()) } else { .None }
+        .Thermal => if app.thermal is .Some(thermal) { .Thermal(thermal) } else { .None }
         .Pomodoro => if app.pomodoro is .Some(timer) { .Pomodoro(timer.clone()) } else { .None }
         _ => .None
     }
@@ -360,6 +369,10 @@ priv fn App.read_sensors(mut app: App) needs { Sensors } {
     app.input = if devices { .Some(Sensors.input_device()) } else { .None }
     app.microphone = if app.shows(.Microphone) { .Some(Sensors.microphone()) } else { .None }
     app.bluetooth = if app.shows(.Bluetooth) { Sensors.bluetooth() } else { .None }
+    app.privacy = if app.shows(.Privacy) { .Some(Sensors.privacy()) } else { .None }
+    app.input_sources = if app.shows(.InputSource) { .Some(Sensors.input_sources()) } else { .None }
+    app.vpn = if app.shows(.Vpn) { .Some(Sensors.vpn()) } else { .None }
+    app.thermal = if app.shows(.Thermal) { .Some(Sensors.thermal()) } else { .None }
 }
 
 /// Reads what changes all the time. Unless `due`, counters that already have a first count are left
@@ -400,6 +413,10 @@ priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
         network: app.shows(.Network)
         media: app.shows(.Media)
         bluetooth: app.shows(.Bluetooth)
+        privacy: app.shows(.Privacy)
+        input_source: app.shows(.InputSource)
+        vpn: app.shows(.Vpn)
+        thermal: app.shows(.Thermal)
     })
     app.read_sensors()
     app.start_disks()
@@ -571,6 +588,17 @@ pub fn App.control_microphone(mut app: App, operation: str) -> Option<str> needs
     .None
 }
 
+/// Selects the input source before or after the current one, whether or not an item shows it. Returns why
+/// it could not.
+priv fn App.switch_input_source(mut app: App, forward: bool) -> Option<str> needs { Bar, Sensors, std.sys.Clock } {
+    let sources = Sensors.input_sources()
+    let .Some(wanted) = sources.neighbor(forward) else { return .Some("No enabled input sources.") }
+    if !Sensors.select_input_source(wanted.id) { return .Some("Could not select ${wanted.name}.") }
+    app.read_sensors()
+    app.update()
+    .None
+}
+
 /// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
 priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.start_sensors()
@@ -641,7 +669,8 @@ priv fn same_source(a: Item, b: Item) -> bool {
 priv fn holds_value(item: Item) -> bool {
     match item.kind {
         .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Countdown | .Weather | .Pomodoro
-            | .Spaces | .Bluetooth | .AudioDevice | .Microphone | .KeepAwake => {}
+            | .Spaces | .Bluetooth | .AudioDevice | .Microphone | .KeepAwake | .Privacy | .InputSource
+            | .Vpn | .Thermal => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -829,6 +858,7 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
                 .Pomodoro => app.control_pomodoro(action.value)
                 .KeepAwake => if parse_keep_awake(action.value) is .Some(wanted) { app.control_keep_awake(wanted) } else { .None }
                 .Microphone => app.control_microphone(action.value)
+                .InputSource => app.switch_input_source(action.value == "next")
                 _ => run_action(action)
             }
         }

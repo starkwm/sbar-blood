@@ -64,6 +64,11 @@ pub enum Reading {
     /// `.None` without an input.
     Microphone(Option<Microphone>)
     KeepAwake(KeepAwake)
+    Privacy(Privacy)
+    InputSource(InputSources)
+    /// `.None` when the services could not be read.
+    Vpn(Option<Vec<VpnService>>)
+    Thermal(Thermal)
 }
 
 pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
@@ -121,6 +126,26 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         }
         .KeepAwake(settings) => if reading is .KeepAwake(session) {
             present_keep_awake(item, settings, session, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Privacy(settings) => if reading is .Privacy(privacy) {
+            present_privacy(item, settings, privacy, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .InputSource(settings) => if reading is .InputSource(sources) {
+            present_input_source(item, settings, sources, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Vpn(settings) => if reading is .Vpn(services) {
+            present_vpn(item, settings, services, mut fields, mut entries)
+        } else {
+            present_missing(item)
+        }
+        .Thermal(settings) => if reading is .Thermal(thermal) {
+            present_thermal(item, settings, thermal, mut fields)
         } else {
             present_missing(item)
         }

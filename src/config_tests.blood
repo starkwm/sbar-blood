@@ -239,3 +239,17 @@ test "decode checks Bluetooth, audio device, microphone and keep awake settings"
         assert item_error("$first,$other") == "keepAwake.duration: Conflicting values in items 'a' and 'b'."
     }
 }
+
+test "decode checks privacy, input source, VPN and thermal settings" {
+    provide { fake.Bar } {
+        assert settings_error("privacy", "\"sensor\":\"screen\"") == "items.left[0].privacy.sensor: Unexpected value 'screen'."
+        assert settings_error("privacy", "\"tints\":{\"on\":\"#111111\"}") == "items.left[0].privacy.tints.on: Unknown privacy status."
+        assert settings_error("inputSource", "\"symbols\":{\"en\":\"x\"}") == "items.left[0].inputSource.symbols.en: Unknown input source symbol key."
+        assert settings_error("vpn", "\"tints\":{\"off\":\"#111111\"}") == "items.left[0].vpn.tints.off: Unknown VPN status."
+        assert settings_error("vpn", "\"labels\":{}").contains("was removed")
+        assert settings_error("thermal", "\"tints\":{\"lowPower\":\"#111111\"}") == "ok"
+        assert settings_error("thermal", "\"tints\":{\"hot\":\"#111111\"}") == "items.left[0].thermal.tints.hot: Unknown thermal status."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"primaryAction\":{\"kind\":\"inputSource\",\"value\":\"toggle\"}}")
+            == "items.left[0].primaryAction.value: Expected next or previous."
+    }
+}

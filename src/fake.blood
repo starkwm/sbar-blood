@@ -165,6 +165,11 @@ pub service SensorControl {
     fn set_devices(output: sbar.AudioDevice, input: sbar.AudioDevice)
     fn set_microphone(microphone: Option<sbar.Microphone>)
     fn set_bluetooth(bluetooth: Option<sbar.Bluetooth>)
+    fn set_privacy(privacy: sbar.Privacy)
+    /// Selecting fails for the ID "broken".
+    fn set_input_sources(sources: sbar.InputSources)
+    fn set_vpn(services: Option<Vec<sbar.VpnService>>)
+    fn set_thermal(thermal: sbar.Thermal)
     /// Has `stay_awake` fail.
     fn refuse_awake()
     /// The `display` of the `stay_awake` in force.
@@ -191,6 +196,10 @@ priv struct SensorState {
     input: sbar.AudioDevice = .Disconnected
     microphone: Option<sbar.Microphone> = .None
     bluetooth: Option<sbar.Bluetooth> = .None
+    privacy: sbar.Privacy = sbar.Privacy { microphone: .Idle, camera: .Idle }
+    input_sources: sbar.InputSources = sbar.InputSources {}
+    vpn: Option<Vec<sbar.VpnService>> = .None
+    thermal: sbar.Thermal = sbar.Thermal { status: .Nominal }
     awake: Option<bool> = .None
     refuses_awake: bool = false
     // Close enough to the end that tests cross it.
@@ -234,6 +243,19 @@ pub layer Sensors: sbar.Sensors, SensorControl {
         }
     }
     fn bluetooth() -> Option<sbar.Bluetooth> { state.with_mutex { mut s => s.bluetooth.clone() } }
+    fn privacy() -> sbar.Privacy { state.with_mutex { mut s => s.privacy } }
+    fn input_sources() -> sbar.InputSources { state.with_mutex { mut s => s.input_sources.clone() } }
+    fn select_input_source(id: str) -> bool {
+        state.with_mutex { mut s =>
+            if id == "broken" { return false }
+            for source in s.input_sources.enabled.clone() {
+                if source.id == id { s.input_sources.current = .Some(source.clone()) }
+            }
+            true
+        }
+    }
+    fn vpn() -> Option<Vec<sbar.VpnService>> { state.with_mutex { mut s => s.vpn.clone() } }
+    fn thermal() -> sbar.Thermal { state.with_mutex { mut s => s.thermal } }
     fn stay_awake(display: bool) -> bool {
         state.with_mutex { mut s =>
             if s.refuses_awake { return false }
@@ -275,6 +297,10 @@ pub layer Sensors: sbar.Sensors, SensorControl {
     }
     fn set_microphone(microphone: Option<sbar.Microphone>) { state.with_mutex { mut s => s.microphone = microphone.clone() } }
     fn set_bluetooth(bluetooth: Option<sbar.Bluetooth>) { state.with_mutex { mut s => s.bluetooth = bluetooth.clone() } }
+    fn set_privacy(privacy: sbar.Privacy) { state.with_mutex { mut s => s.privacy = privacy } }
+    fn set_input_sources(sources: sbar.InputSources) { state.with_mutex { mut s => s.input_sources = sources.clone() } }
+    fn set_vpn(services: Option<Vec<sbar.VpnService>>) { state.with_mutex { mut s => s.vpn = services.clone() } }
+    fn set_thermal(thermal: sbar.Thermal) { state.with_mutex { mut s => s.thermal = thermal } }
     fn refuse_awake() { state.with_mutex { mut s => s.refuses_awake = true } }
     fn awake() -> Option<bool> { state.with_mutex { mut s => s.awake } }
     fn spend_cpu(busy: u32, idle: u32) {

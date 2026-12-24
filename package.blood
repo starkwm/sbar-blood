@@ -6,9 +6,14 @@ Package {
     ffi: Ffi {
         symbols: ["sbar_*"]
         macos: Link {
-            c_sources: ["src/shim.m", "src/shell.c", "src/sensors.c", "src/audio.c", "src/bluetooth.m", "src/info.c"]
+            c_sources: [
+                "src/shim.m", "src/shell.c", "src/sensors.c", "src/audio.c", "src/bluetooth.m", "src/privacy.c", "src/input_source.c", "src/vpn.c", "src/thermal.m", "src/info.c",
+            ]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "CoreAudio", "CoreBluetooth", "CoreFoundation", "IOBluetooth", "IOKit", "Network"]
+            frameworks: [
+                "AppKit", "Carbon", "CoreAudio", "CoreBluetooth", "CoreFoundation", "CoreMediaIO", "IOBluetooth", "IOKit",
+                "Network", "SystemConfiguration",
+            ]
         }
     }
     batches: [

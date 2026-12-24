@@ -1,0 +1,21 @@
+namespace sbar
+
+test "a privacy item follows its own sensor, in the color of its indicator" {
+    provide { fake.Bar } {
+        let recording = Reading.Privacy(Privacy { microphone: .Active, camera: .Idle })
+        let mic = look("privacy", ",\"privacy\":{\"tints\":{\"idle\":\"#111111\"}}", recording)?
+        assert mic.text == ""
+        assert mic.label == "Microphone in use"
+        assert name_of(mic) == "mic.fill"
+        assert mic.tint == .Some("#FF9F0A")
+        let settings = ",\"text\":\"{{status}}{{#microphone}} mic{{/microphone}}{{#camera}} camera{{/camera}}\",\"privacy\":{\"sensor\":\"camera\",\"hideWhenIdle\":true,\"tints\":{\"active\":\"#222222\"}}"
+        let camera = look("privacy", settings, recording)?
+        assert camera.text == "idle mic"
+        assert name_of(camera) == "video"
+        assert camera.hidden
+        assert look("privacy", settings, .Privacy(Privacy { microphone: .Idle, camera: .Active }))?.tint == .Some("#222222")
+        let failed = look("privacy", settings, .Privacy(Privacy { microphone: .Idle, camera: .Unavailable }))?
+        assert failed.label == "Camera status unavailable"
+        assert !failed.hidden
+    }
+}

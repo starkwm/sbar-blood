@@ -778,3 +778,41 @@ test "keep awake answers requests while an item shows it" {
         assert labels() == ["Keep awake off"]
     }
 }
+
+test "a click selects the next input source, and other items can select the previous" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let back = "{\"id\":\"b\",\"type\":\"popup\",\"text\":\"b\",\"primaryAction\":{\"kind\":\"inputSource\",\"value\":\"previous\"}}"
+        write_items("{\"id\":\"i\",\"type\":\"inputSource\"},$back")?
+        let british = InputSource { id: "gb", name: "British", language: "en" }
+        let french = InputSource { id: "fr", name: "French", language: "fr" }
+        let broken = InputSource { id: "broken", name: "Broken" }
+        fake.SensorControl.set_input_sources(InputSources { current: .Some(british.clone()), enabled: [british.clone(), french, broken] })
+        let app = start("")?
+        assert labels() == ["Input source: British", "b"]
+        app.click(1, 0, 0, app.generation)
+        assert labels() == ["Input source: French", "b"]
+        app.click(1, 0, 0, app.generation)
+        app.click(1, 0, 1, app.generation)
+        assert labels() == ["Input source: British", "b"]
+        app.click(1, 0, 1, app.generation)
+        app.click(1, 0, 1, app.generation)
+        assert fake.Control.popups()[0].error == "Could not select Broken."
+    }
+}
+
+test "privacy, VPN and thermal items follow changes, and are watched only while shown" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("{\"id\":\"p\",\"type\":\"privacy\"},{\"id\":\"v\",\"type\":\"vpn\"},{\"id\":\"t\",\"type\":\"thermal\"}")?
+        let app = start("")?
+        assert fake.SensorControl.watched() == Watched { privacy: true, vpn: true, thermal: true }
+        assert labels() == ["Microphone not in use", "VPN unavailable"]
+        fake.SensorControl.set_privacy(Privacy { microphone: .Active, camera: .Idle })
+        fake.SensorControl.set_vpn(.Some([]))
+        fake.SensorControl.set_thermal(Thermal { status: .Fair })
+        app.sense()
+        assert labels() == ["Microphone in use", "VPN disconnected", "Thermal state: Fair"]
+        write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert fake.SensorControl.watched() == Watched {}
+    }
+}

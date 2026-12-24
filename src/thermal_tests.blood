@@ -1,0 +1,24 @@
+namespace sbar
+
+test "a thermal item appears under pressure or in Low Power Mode, and pressure decides its look" {
+    provide { fake.Bar } {
+        let states: Vec<(ThermalStatus, bool, str, str, Option<str>)> = [
+            (.Nominal, false, "Nominal", "thermometer.low", .None),
+            (.Nominal, true, "Low Power", "leaf.fill", .Some("#FFD60A")),
+            (.Fair, false, "Fair", "thermometer.medium", .Some("#111111")),
+            (.Serious, true, "Serious · Low Power", "thermometer.high", .Some("#FF9F0A")),
+            (.Critical, false, "Critical", "flame.fill", .Some("#FF453A")),
+        ]
+        for (status, low_power, text, symbol, tint) in states {
+            let shown = look("thermal", ",\"thermal\":{\"tints\":{\"fair\":\"#111111\"}}", .Thermal(Thermal { status, low_power }))?
+            assert shown.text == text
+            assert shown.label == "Thermal state: $text"
+            assert name_of(shown) == symbol
+            assert shown.tint == tint
+            assert shown.hidden == (text == "Nominal")
+        }
+        let fields = ",\"text\":\"{{status}}{{#throttled}}!{{/throttled}}{{#lowPower}} low{{/lowPower}}\",\"thermal\":{\"hideWhenNominal\":false}"
+        assert !look("thermal", fields, .Thermal(Thermal { status: .Nominal }))?.hidden
+        assert look("thermal", fields, .Thermal(Thermal { status: .Critical, low_power: true }))?.text == "critical! low"
+    }
+}

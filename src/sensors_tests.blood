@@ -34,7 +34,7 @@ test "this Mac's sensors can be read" {
     provide { SensorKit, Sensors.Live } {
         assert Sensors.open().is_some()
         defer Sensors.close()
-        Sensors.watch(Watched { battery: true, audio: true, network: true, media: true })
+        Sensors.watch(Watched { battery: true, audio: true, network: true, media: true, privacy: true, input_source: true, vpn: true, thermal: true })
         assert Sensors.cpu().is_some()
         assert Sensors.memory().is_some()
         let interfaces = Sensors.interfaces() ?? []
@@ -44,9 +44,16 @@ test "this Mac's sensors can be read" {
         if Sensors.volume().percentage is .Some(n) { assert n >= 0 && n <= 100 }
         if Sensors.output_device() is .Named(name) { assert !name.is_empty() }
         if Sensors.microphone() is .Some(found) && found.level is .Some(level) { assert level >= 0.0 && level <= 1.0 }
+        // Reading these asks for no access.
+        assert Sensors.privacy().camera != .Unavailable
+        for service in Sensors.vpn() ?? [] { assert !service.id.is_empty() }
+        for source in Sensors.input_sources().enabled { assert !source.id.is_empty() && !source.name.is_empty() }
+        let _ = Sensors.thermal()
         // Bluetooth is left out, as watching it would ask for access.
         assert Sensors.bluetooth() == .None
         Sensors.watch(Watched {})
         assert Sensors.network() == .None
+        assert Sensors.vpn() == .None
+        assert Sensors.privacy() == Privacy { microphone: .Unavailable, camera: .Unavailable }
     }
 }

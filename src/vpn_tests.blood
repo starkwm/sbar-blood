@@ -1,0 +1,34 @@
+namespace sbar
+
+priv fn services(found: Vec<(str, VpnStatus)>) -> Reading {
+    .Vpn(.Some([VpnService { id: "id-$name", name: name.clone(), status } for (name, status) in found]))
+}
+
+test "a VPN item names the services in use, and takes the look of the most telling one" {
+    provide { fake.Bar } {
+        let settings = ",\"vpn\":{\"hideWhenDisconnected\":true,\"tints\":{\"connected\":\"#111111\",\"unavailable\":\"#222222\"}}"
+        let busy = look("vpn", settings, services([("Work", .Connecting), ("Home", .Disconnected), ("Tail  scale", .Connected)]))?
+        assert busy.text == "Tail scale connected, Work connecting"
+        assert busy.tint == .Some("#111111")
+        assert name_of(busy) == "lock.shield.fill"
+        let broken = look("vpn", settings, services([("A", .Connected), ("B", .Unavailable)]))?
+        assert broken.text == "A connected, B unavailable"
+        assert broken.tint == .Some("#222222")
+        for reading in [services([("Home", .Disconnected)]), services([])] {
+            let idle = look("vpn", settings, reading)?
+            assert idle.text == "VPN disconnected"
+            assert idle.hidden
+        }
+        let failed = look("vpn", settings, .Vpn(.None))?
+        assert failed.text == "VPN unavailable"
+        assert !failed.hidden
+    }
+}
+
+test "a VPN list includes services that are not in use" {
+    provide { fake.Bar } {
+        let text = ",\"text\":\"{{#services}}{{index}}/{{total}} {{name}}{{#connected}}+{{/connected}}{{#separator}}, {{/separator}}{{/services}}{{^services}}{{value}}{{/services}} ({{names}})\""
+        assert look("vpn", text, services([("Work", .Connected), ("Home", .Disconnected)]))?.text == "1/2 Home, 2/2 Work+ (Work)"
+        assert look("vpn", text, .Vpn(.None))?.text == "VPN unavailable ()"
+    }
+}

@@ -16,13 +16,13 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
-pub enum ActionKind { Command, Url, Application, Pomodoro, KeepAwake, Microphone }
+pub enum ActionKind { Command, Url, Application, Pomodoro, KeepAwake, Microphone, InputSource }
 
 @derive(Eq, Show)
 pub struct Action { pub kind: ActionKind, pub value: str }
@@ -248,6 +248,47 @@ pub struct KeepAwakeSettings {
     pub hide_when_off: bool = false
 }
 
+@derive(Eq, Show)
+pub struct PrivacySettings {
+    /// Shows the camera rather than the microphone.
+    pub camera: bool = false
+    pub active: Appearance = Appearance {}
+    pub idle: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_idle: bool = false
+}
+
+@derive(Eq, Show)
+pub struct InputSourceSettings {
+    pub available: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_single: bool = false
+}
+
+@derive(Eq, Show)
+pub struct VpnSettings {
+    pub connecting: Appearance = Appearance {}
+    pub connected: Appearance = Appearance {}
+    pub disconnecting: Appearance = Appearance {}
+    pub disconnected: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_disconnected: bool = false
+}
+
+@derive(Eq, Show)
+pub struct ThermalSettings {
+    pub nominal: Appearance = Appearance {}
+    pub fair: Appearance = Appearance {}
+    pub serious: Appearance = Appearance {}
+    pub critical: Appearance = Appearance {}
+    pub low_power: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_nominal: bool = true
+}
+
 /// What a Space is called instead of its number.
 @derive(Eq, Show)
 pub enum SpaceName { Number, Text(str), Symbol(Symbol) }
@@ -287,6 +328,10 @@ pub enum Settings {
     AudioDevice(AudioDeviceSettings)
     Microphone(MicrophoneSettings)
     KeepAwake(KeepAwakeSettings)
+    Privacy(PrivacySettings)
+    InputSource(InputSourceSettings)
+    Vpn(VpnSettings)
+    Thermal(ThermalSettings)
 }
 
 @derive(Copy, Eq, Show)
@@ -381,6 +426,7 @@ pub fn Item.click_action(item: Item) -> Option<Action> {
         .Pomodoro => ActionKind.Pomodoro
         .KeepAwake => ActionKind.KeepAwake
         .Microphone => ActionKind.Microphone
+        .InputSource => return .Some(Action { kind: .InputSource, value: "next" })
         _ => return .None
     }
     .Some(Action { kind, value: "toggle" })
@@ -644,12 +690,15 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "audioDevice" => ItemType.AudioDevice
         "microphone" => ItemType.Microphone
         "keepAwake" => ItemType.KeepAwake
+        "privacy" => ItemType.Privacy
+        "inputSource" => ItemType.InputSource
+        "vpn" => ItemType.Vpn
+        "thermal" => ItemType.Thermal
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "secondaryAction", "plugin",
-        "frontApplication", "yabai", "aerospace",
-        "privacy", "inputSource", "thermal", "reminders", "calendar", "mail", "agentActivity", "vpn",
+        "secondaryAction", "plugin", "frontApplication", "yabai", "aerospace", "reminders", "calendar", "mail",
+        "agentActivity",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -664,7 +713,8 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     }
     for key in [
         "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
-        "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake",
+        "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake", "privacy", "inputSource",
+        "vpn", "thermal",
     ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
@@ -857,6 +907,10 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .AudioDevice => ("audioDevice", ["showLabel", "labels"])
         .Microphone => ("microphone", [])
         .KeepAwake => ("keepAwake", [])
+        .Privacy => ("privacy", [])
+        .InputSource => ("inputSource", [])
+        .Vpn => ("vpn", ["showName", "showLabel", "labels"])
+        .Thermal => ("thermal", [])
         _ => return .None
     }
     let path = "$item_path.$key"
@@ -892,6 +946,10 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .AudioDevice => .AudioDevice(decode_audio_device(value, path)?)
         .Microphone => .Microphone(decode_microphone(value, path)?)
         .KeepAwake => .KeepAwake(decode_keep_awake(value, path)?)
+        .Privacy => .Privacy(decode_privacy(value, path)?)
+        .InputSource => .InputSource(decode_input_source(value, path)?)
+        .Vpn => .Vpn(decode_vpn(value, path)?)
+        .Thermal => .Thermal(decode_thermal(value, path)?)
         _ => .Command(decode_command(value, path)?)
     }
 }
@@ -1174,6 +1232,64 @@ priv fn decode_keep_awake(value: std.json.Value, path: str) -> KeepAwakeSettings
     }
 }
 
+priv fn decode_privacy(value: std.json.Value, path: str) -> PrivacySettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["active", "idle", "unavailable"], "Unknown privacy symbol key.")?
+    looks.check_tints(["active", "idle", "unavailable"], "Unknown privacy status.")?
+    PrivacySettings {
+        camera: choice(value, path, "sensor", ["microphone", "camera"])? == .Some("camera")
+        active: looks.appearance("active")?
+        idle: looks.appearance("idle")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_idle: boolean(value, path, "hideWhenIdle")? ?? false
+    }
+}
+
+priv fn decode_input_source(value: std.json.Value, path: str) -> InputSourceSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["available", "unavailable"], "Unknown input source symbol key.")?
+    looks.check_tints(["available", "unavailable"], "Unknown input source status.")?
+    InputSourceSettings {
+        available: looks.appearance("available")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_single: boolean(value, path, "hideWhenSingle")? ?? false
+    }
+}
+
+priv fn decode_vpn(value: std.json.Value, path: str) -> VpnSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let states: Vec<str> = ["connecting", "connected", "disconnecting", "disconnected", "unavailable"]
+    looks.check_symbols(states, "Unknown VPN symbol key.")?
+    looks.check_tints(states, "Unknown VPN status.")?
+    VpnSettings {
+        connecting: looks.appearance("connecting")?
+        connected: looks.appearance("connected")?
+        disconnecting: looks.appearance("disconnecting")?
+        disconnected: looks.appearance("disconnected")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_disconnected: boolean(value, path, "hideWhenDisconnected")? ?? false
+    }
+}
+
+priv fn decode_thermal(value: std.json.Value, path: str) -> ThermalSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let states: Vec<str> = ["nominal", "fair", "serious", "critical", "lowPower"]
+    looks.check_symbols(states, "Unknown thermal symbol key.")?
+    looks.check_tints(states, "Unknown thermal status.")?
+    ThermalSettings {
+        nominal: looks.appearance("nominal")?
+        fair: looks.appearance("fair")?
+        serious: looks.appearance("serious")?
+        critical: looks.appearance("critical")?
+        low_power: looks.appearance("lowPower")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_nominal: boolean(value, path, "hideWhenNominal")? ?? true
+    }
+}
+
 priv fn decode_spaces(value: std.json.Value, path: str) -> SpacesSettings fails { ConfigError } {
     let looks = decode_looks(value, path)?
     let names: Vec<SpaceName> = []
@@ -1214,6 +1330,7 @@ priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fa
         .Some("pomodoro") => ActionKind.Pomodoro
         .Some("keepAwake") => ActionKind.KeepAwake
         .Some("microphone") => ActionKind.Microphone
+        .Some("inputSource") => ActionKind.InputSource
         .Some(other) => fail unsupported("$path.kind", "The action '$other'")
         .None => fail invalid("$path.kind", "Required value is missing.")
     }
@@ -1229,6 +1346,7 @@ priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fa
     if kind == .Microphone && (text == "status" || !is_microphone_operation(text)) {
         fail invalid("$path.value", "Expected mute, unmute, or toggle.")
     }
+    if kind == .InputSource && text != "next" && text != "previous" { fail invalid("$path.value", "Expected next or previous.") }
     .Some(Action { kind, value: text })
 }
 

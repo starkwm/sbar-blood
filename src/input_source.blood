@@ -1,0 +1,43 @@
+/// How input source items look, and which source a click selects.
+namespace sbar
+
+/// The language in capitals, such as `EN`, or the name of a source without one.
+priv fn InputSource.abbreviation(source: InputSource) -> str {
+    let end = source.language.find("-") ?? source.language.find("_") ?? source.language.len()
+    if end == 0 { source.name.clone() } else { std.text.ascii_upper_str(source.language[0..end].clone()) }
+}
+
+/// The enabled source after the current one, or before it, going round at either end.
+pub fn InputSources.neighbor(sources: InputSources, forward: bool) -> Option<InputSource> {
+    let count = sources.enabled.len()
+    if count == 0 { return .None }
+    let target: u64 = 0
+    for index in 0..count {
+        if sources.current is .Some(current) && current.id == sources.enabled[index].id {
+            target = (index + if forward { 1 } else { count - 1 }) % count
+        }
+    }
+    .Some(sources.enabled[target].clone())
+}
+
+fn present_input_source(item: Item, settings: InputSourceSettings, sources: InputSources, mut fields: Vec<Field>) -> Look {
+    let current = sources.current.clone() ?? InputSource { id: "", name: "" }
+    let available = sources.current.is_some()
+    let short = current.abbreviation()
+    // Here `id` is the source's, not the item's.
+    fields.clear()
+    fields.push(Field { name: "id", value: current.id.clone() })
+    fields.push(Field { name: "name", value: current.name.clone() })
+    fields.push(Field { name: "language", value: short.clone() })
+    fields.push(Field { name: "count", value: "${sources.enabled.len()}" })
+    fields.push(Field { name: "status", value: if available { "available" } else { "unavailable" } })
+    fields.push(flag("available", available))
+    let appearance = if available { settings.available.clone() } else { settings.unavailable.clone() }
+    Look {
+        text: if available { short } else { "Unavailable" }
+        label: if available { "Input source: ${current.name}" } else { "Input source unavailable" }
+        symbol: pick(item, settings.show_symbol, appearance.symbol, if available { "keyboard" } else { "exclamationmark.triangle" })
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_single && available && sources.enabled.len() <= 1
+    }
+}

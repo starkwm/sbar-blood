@@ -1,7 +1,7 @@
 /// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
 /// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space and
-/// `{{#transfers}}..{{/transfers}}` for download and upload, and `{{#devices}}..{{/devices}}` for every
-/// Bluetooth device, with `{{#separator}}..{{/separator}}` between them.
+/// `{{#transfers}}..{{/transfers}}` for download and upload, `{{#devices}}..{{/devices}}` for every
+/// Bluetooth device and `{{#services}}..{{/services}}` for every VPN service, with `{{#separator}}..{{/separator}}` between them.
 namespace sbar
 
 @derive(Eq, Show)
@@ -32,7 +32,7 @@ priv const SEPARATOR_USE: str = "Use {{#separator}}...{{/separator}} inside a co
 priv const LIST_USE: str = "Use collections as sections without a comparison. Collection sections cannot nest."
 
 /// Whether the field is a list. No type of item has more than one.
-priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" || name == "devices" }
+priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" || name == "devices" || name == "services" }
 
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
@@ -71,6 +71,13 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
         .AudioDevice => ["value", "id", "symbol", "name", "status", "available"]
         .Microphone => ["value", "id", "symbol", "name", "level", "muted", "status", "available"]
         .KeepAwake => ["value", "id", "symbol", "status", "active", "remaining", "remainingSeconds", "indefinite", "display"]
+        .Privacy => ["value", "id", "symbol", "status", "active", "available", "microphone", "camera"]
+        .InputSource => ["value", "id", "symbol", "name", "language", "count", "status", "available"]
+        .Vpn => [
+            "value", "id", "symbol", "status", "names", "connected", "available", "services", "name", "serviceId", "index",
+            "total", "first", "last", "separator",
+        ]
+        .Thermal => ["value", "id", "symbol", "status", "nominal", "throttled", "lowPower"]
         _ => ["value", "id", "symbol"]
     }
 }
@@ -91,13 +98,18 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .AudioDevice => ["available", "disconnected", "unavailable"]
             .Microphone => ["available", "fixed", "muted", "unavailable"]
             .KeepAwake => ["off", "on"]
+            .Privacy => ["active", "idle", "unavailable"]
+            .InputSource => ["available", "unavailable"]
+            .Vpn => ["connected", "connecting", "disconnected", "disconnecting", "unavailable"]
+            .Thermal => ["critical", "fair", "nominal", "serious"]
             _ => []
         }
         "source" => ["Music", "Spotify"]
         "phase" => ["focus", "longBreak", "shortBreak"]
         "direction" => ["download", "upload"]
         "available" | "charging" | "pluggedIn" | "muted" | "playing" | "stale" | "isDay" | "passed" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
-            | "last" | "lowBattery" | "indefinite" | "display" => ["false", "true"]
+            | "last" | "lowBattery" | "indefinite" | "display" | "microphone" | "camera" | "nominal" | "throttled"
+            | "lowPower" => ["false", "true"]
         _ => []
     }
 }
