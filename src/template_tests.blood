@@ -48,3 +48,35 @@ test "sections nest eight levels deep" {
     assert parse_error(nested) == "ok"
     assert parse_error("{{#id}}$nested{{/id}}") == "text: Text sections may nest at most eight levels."
 }
+
+priv fn listed(source: str, names: Vec<str>) -> str fails { ConfigError } {
+    let template = Template.parse(source, .Spaces, "text")?
+    let entries = [Entry { fields: [Field { name: "name", value: name.clone() }] } for name in names]
+    let out = template.render_list([Field { name: "name", value: "own" }, Field { name: "id", value: "s" }], false, entries)
+    out.text.clone()
+}
+
+test "a list repeats for each entry, with separators only between those that show something" {
+    let source = "{{#workspaces}}{{^name=b}}{{name}}{{id}}{{/name}}{{#separator}}, {{/separator}}{{/workspaces}}{{^workspaces}}none{{/workspaces}} {{name}}"
+    assert listed(source, ["a", "b", "c"])? == "as, cs own"
+    assert listed(source, ["a", "c", "b"])? == "as, cs own"
+    assert listed(source, [])? == "none own"
+    assert listed("{{#workspaces}}{{#first}}<{{/first}}{{name}}{{#last}}>{{/last}}{{/workspaces}}", ["a", "b"])? == "<ab>"
+}
+
+test "a list cannot nest or be compared, and separators belong inside one" {
+    for source in [
+        "{{workspaces}}", "{{#workspaces=1}}{{/workspaces}}", "{{#workspaces}}{{#workspaces}}{{/workspaces}}{{/workspaces}}",
+    ] {
+        let error = (try Template.parse(source, .Spaces, "text")).err()
+        assert error == .Some(ConfigError {
+            message: "text: Use collections as sections without a comparison. Collection sections cannot nest."
+        })
+    }
+    for source in [
+        "{{#separator}}{{/separator}}", "{{#workspaces}}{{^separator}}{{/separator}}{{/workspaces}}", "{{#workspaces}}{{separator}}{{/workspaces}}",
+    ] {
+        let error = (try Template.parse(source, .Spaces, "text")).err()
+        assert error == .Some(ConfigError { message: "text: Use {{#separator}}...{{/separator}} inside a collection loop." })
+    }
+}

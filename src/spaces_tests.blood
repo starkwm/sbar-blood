@@ -1,0 +1,112 @@
+namespace sbar
+
+priv fn display(name: str, spaces: Vec<(u64, bool)>, current: Option<u64>) -> skylight.types.DisplaySpaces {
+    skylight.types.DisplaySpaces {
+        id: skylight.types.DisplayId { value: name.clone() }
+        spaces: [
+            skylight.types.Space { id: skylight.types.SpaceId { value: space.0 }, kind: if space.1 { .Fullscreen } else { .Desktop } }
+            for space in spaces
+        ]
+        current_space_id: if current is .Some(id) { .Some(skylight.types.SpaceId { value: id }) } else { .None }
+    }
+}
+
+/// Two displays: "a" shows the full-screen Space 20, which has focus, and "b" shows 40.
+priv fn sample() -> skylight.types.SpaceSnapshot {
+    skylight.types.SpaceSnapshot {
+        displays: [display("a", [(10, false), (20, true)], .Some(20)), display("b", [(30, false), (40, false)], .Some(40))]
+        active_space_id: .Some(skylight.types.SpaceId { value: 20 })
+    }
+}
+
+/// `settings` are the item's `spaces`, and `rest` any further keys.
+priv fn look_of(settings: str, rest: str, uuid: str, snapshot: skylight.types.SpaceSnapshot) -> Look needs { Bar } fails { ConfigError } {
+    let config = Configuration.decode(std.bytes.of_str(
+        "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"s\",\"type\":\"spaces\",\"spaces\":{$settings}$rest}]}}",
+    ))?
+    present(config.items[0], .Spaces(snapshot.clone())).on_display(config.items[0], uuid)
+}
+
+test "scope chooses between every display's Spaces and the bar's own" {
+    provide { fake.Bar } {
+        let text = ",\"text\":\"{{#available}}{{index}} / {{total}}{{/available}}{{^available}}{{value}}{{/available}}\""
+        assert look_of("", text, "b", sample())?.text == "2 / 4"
+        let own = "\"scope\":\"display\""
+        assert look_of(own, text, "a", sample())?.text == "2 / 2"
+        assert look_of(own, text, "missing", sample())?.text == "Spaces unavailable"
+        let shared = skylight.types.SpaceSnapshot {
+            displays: [display("main", [(50, false), (60, false)], .Some(60))]
+            active_space_id: .Some(skylight.types.SpaceId { value: 60 })
+        }
+        assert look_of(own, text, "any", shared)?.text == "2 / 2"
+    }
+}
+
+test "leaving out full-screen Spaces never gives one a desktop's number" {
+    provide { fake.Bar } {
+        let desktops = "\"includeFullscreen\":false"
+        let look = look_of(desktops, "", "", sample())?
+        assert look.text == "Fullscreen"
+        assert look.label == "Fullscreen Space active"
+        let list = look_of(desktops, ",\"text\":\"{{#workspaces}}{{name}}:{{workspaceId}};{{/workspaces}}\"", "", sample())?
+        assert list.text == "1:10;2:30;3:40;"
+        for span in list.spans { assert !span.bold }
+    }
+}
+
+test "names replace numbers in labels and lists, and icons keep their entry's color" {
+    provide { fake.Bar } {
+        let settings = """
+"names": ["Code", {"symbol": "globe"}, null, {"symbol": {"glyph": "x", "font": "F", "size": 16}}],
+"tints": {"active": "#00ff00", "inactive": "#888888"}
+"""
+        let current = look_of(settings, "", "", sample())?
+        assert current.label == "Space 2, 2 of 4"
+        assert current.symbol == .Some(Symbol { name: "rectangle.3.group" })
+        assert current.spans == [Span { symbol: "globe", tint: "#00ff00" }]
+
+        let list = look_of(settings, ",\"text\":\"{{#workspaces}}{{name}}{{#separator}}-{{/separator}}{{/workspaces}}\"", "", sample())?
+        let between = Span { text: "-", tint: "#888888" }
+        assert list.spans == [
+            Span { text: "Code", tint: "#888888" }, between.clone()
+            Span { symbol: "globe", tint: "#00ff00", bold: true }, between.clone()
+            Span { text: "3", tint: "#888888" }, between
+            Span { symbol: "x", symbol_font: "F", symbol_size: 16.0, tint: "#888888" }
+        ]
+        assert list.tint == .None
+
+        // Conditions see the number behind an icon, and other fields stay plain text.
+        assert look_of(settings, ",\"text\":\"{{#name=2}}{{index}}{{/name}}\"", "", sample())?.spans.is_empty()
+        assert look_of(settings, ",\"text\":\"\"", "", sample())?.spans.is_empty()
+    }
+}
+
+test "Spaces that cannot be read show as unavailable" {
+    provide { fake.Bar } {
+        let look = look_of("\"names\":[\"Code\"],\"tints\":{\"unavailable\":\"#ff0000\"}", "", "", skylight.types.SpaceSnapshot {})?
+        assert look.text == "Spaces unavailable"
+        assert look.tint == .Some("#ff0000")
+        assert look.symbol == .Some(Symbol { name: "questionmark" })
+    }
+}
+
+test "read_spaces asks each display for its current Space, then trusts the list" {
+    provide { skylight.fake.Spaces } {
+        skylight.fake.Control.set_displays([
+            display("DISPLAY-A", [(10, false), (20, true)], .Some(10)), display("Main", [(40, false)], .None),
+        ])
+        skylight.fake.Control.set_active_space(.Some(skylight.types.SpaceId { value: 40 }))
+        skylight.fake.Control.set_current_space(skylight.types.DisplayId { value: "DISPLAY-A" }, .Some(skylight.types.SpaceId { value: 20 }))
+        let found = read_spaces()
+        assert found == .Some(skylight.types.SpaceSnapshot {
+            displays: [display("display-a", [(10, false), (20, true)], .Some(20)), display("main", [(40, false)], .Some(40))]
+            active_space_id: .Some(skylight.types.SpaceId { value: 40 })
+        })
+        if found is .Some(snapshot) {
+            assert shows_fullscreen(snapshot, "display-a")
+            assert !shows_fullscreen(snapshot, "elsewhere")
+        }
+        skylight.fake.Control.set_error(.Some(.ConnectionUnavailable))
+        assert read_spaces() == .None
+    }
+}

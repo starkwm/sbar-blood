@@ -1,5 +1,6 @@
 /// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
-/// section with `=value`.
+/// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space, with
+/// `{{#separator}}..{{/separator}}` between them.
 namespace sbar
 
 @derive(Eq, Show)
@@ -21,9 +22,14 @@ pub struct Rendered {
     pub text: str
     /// Whether a `{{symbol}}` was reached.
     pub symbol: bool
+    pub runs: Vec<Run>
 }
 
 priv const MAX_DEPTH: u64 = 8
+priv const LIST: str = "workspaces"
+
+priv const SEPARATOR_USE: str = "Use {{#separator}}...{{/separator}} inside a collection loop."
+priv const LIST_USE: str = "Use collections as sections without a comparison. Collection sections cannot nest."
 
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
@@ -33,6 +39,10 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
         .Volume => ["value", "id", "symbol", "percentage", "muted", "available", "status"]
         .Network => ["value", "id", "symbol", "status", "connected"]
         .Cpu => ["value", "id", "symbol", "percentage", "available"]
+        .Spaces => [
+            "value", "id", "symbol", LIST, "separator", "name", "index", "workspaceId", "total", "active", "focused",
+            "visible", "fullscreen", "available", "first", "last",
+        ]
         _ => ["value", "id", "symbol"]
     }
 }
@@ -47,7 +57,8 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Network => ["cellular", "ethernet", "offline", "other", "wifi"]
             _ => []
         }
-        "available" | "charging" | "pluggedIn" | "muted" | "connected" => ["false", "true"]
+        "available" | "charging" | "pluggedIn" | "muted" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
+            | "last" => ["false", "true"]
         _ => []
     }
 }
@@ -82,6 +93,8 @@ pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails 
 
         if !tag.starts_with("#") && !tag.starts_with("^") {
             check_name(names, tag, path)?
+            if tag == "separator" { fail invalid(path, SEPARATOR_USE) }
+            if tag == LIST { fail invalid(path, LIST_USE) }
             tokens.push(.Value(tag))
             continue
         }
@@ -90,8 +103,15 @@ pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails 
         let name = expression[0..equals].trim()
         check_name(names, name, path)?
         if name == "symbol" { fail invalid(path, "Use {{symbol}} as a value, not a section.") }
+        let listing = false
+        for index in open {
+            if section_name(tokens, index) == LIST { listing = true }
+        }
+        let compared = equals < expression.len()
+        if name == "separator" && (compared || tag.starts_with("^") || !listing) { fail invalid(path, SEPARATOR_USE) }
+        if name == LIST && (compared || listing) { fail invalid(path, LIST_USE) }
         let expected: Option<str> = .None
-        if equals < expression.len() {
+        if compared {
             let value = expression[equals + 1..expression.len()].trim()
             check_expected(kind, name, value, path)?
             expected = .Some(value)
@@ -122,32 +142,118 @@ priv fn check_expected(kind: ItemType, name: str, value: str, path: str) fails {
     }
 }
 
+/// One entry of a `{{#workspaces}}` list.
+@derive(Eq, Show)
+pub struct Entry {
+    /// These come before the item's own fields of the same name.
+    pub fields: Vec<Field>
+    /// Whether its name is an icon rather than text.
+    pub icon: bool = false
+}
+
+/// Text that came from the same place, so that it can share a color.
+@derive(Eq, Show)
+pub struct Run {
+    pub text: str
+    /// The position of the list entry it belongs to.
+    pub entry: Option<u64> = .None
+    pub separator: bool = false
+    /// Whether it stands for a name that is an icon.
+    pub icon: bool = false
+}
+
+priv struct Renderer { runs: Vec<Run> = [], symbol: bool = false }
+
 /// Fills in the template. A field that is missing from `fields` counts as empty.
-pub fn Template.render(template: Template, fields: Vec<Field>) -> Rendered {
-    let out = Rendered { text: "", symbol: false }
-    let at: u64 = 0
-    while at < template.tokens.len() {
-        match template.tokens[at] {
-            .Literal(text) => out.text.push(text)
+pub fn Template.render(template: Template, fields: Vec<Field>) -> Rendered { template.render_list(fields, false, []) }
+
+/// Fills in a template that may list `entries`. `icon` says whether the item's own name is an icon.
+pub fn Template.render_list(template: Template, fields: Vec<Field>, icon: bool, entries: Vec<Entry>) -> Rendered {
+    let out = Renderer {}
+    render_tokens(template.tokens, 0, template.tokens.len(), Entry { fields: fields.clone(), icon }, .None, false, entries, mut out)
+    let text = ""
+    for run in out.runs { text.push(run.text) }
+    Rendered { text, symbol: out.symbol, runs: out.runs.clone() }
+}
+
+priv fn Renderer.add(mut out: Renderer, run: Run) {
+    if run.text.is_empty() { return }
+    if !out.runs.is_empty() {
+        let last = out.runs.len() - 1
+        let before = out.runs[last].clone()
+        if !run.icon && !before.icon && before.entry == run.entry && before.separator == run.separator {
+            out.runs[last].text.push(run.text)
+            return
+        }
+    }
+    out.runs.push(run.clone())
+}
+
+priv fn render_tokens(
+    tokens: Vec<Token>,
+    start: u64,
+    stop: u64,
+    scope: Entry,
+    entry: Option<u64>,
+    separator: bool,
+    entries: Vec<Entry>,
+    mut out: Renderer,
+) {
+    let at = start
+    while at < stop {
+        match tokens[at] {
+            .Literal(text) => out.add(Run { text: text.clone(), entry, separator })
             .Value(name) => {
                 if name == "symbol" { out.symbol = true }
-                out.text.push(value_of(fields, name))
+                let icon = scope.icon && (name == "name" || name == "value")
+                out.add(Run { text: value_of(scope.fields, name), entry, separator, icon })
             }
             .Section { name, expected, inverted, end } => {
-                let value = value_of(fields, name)
-                let present = match expected {
-                    .Some(wanted) => value == wanted
-                    .None => !value.is_empty() && value != "false"
+                if name == "separator" {
+                    if entry is .Some(index) && index + 1 < entries.len() {
+                        render_tokens(tokens, at + 1, end, scope, entry, true, entries, mut out)
+                    }
+                } else if name == LIST && !inverted {
+                    render_entries(tokens, at + 1, end, scope, entries, mut out)
+                } else {
+                    let value = value_of(scope.fields, name)
+                    let present = match expected {
+                        .Some(wanted) => value == wanted
+                        .None => if name == LIST { !entries.is_empty() } else { !value.is_empty() && value != "false" }
+                    }
+                    if present != inverted { render_tokens(tokens, at + 1, end, scope, entry, separator, entries, mut out) }
                 }
-                if present == inverted {
-                    at = end
-                    continue
-                }
+                at = end
+                continue
             }
         }
         at += 1
     }
-    out
+}
+
+/// Renders the tokens once for each entry, leaving out entries that show nothing and the
+/// separator after the last one shown.
+priv fn render_entries(tokens: Vec<Token>, start: u64, stop: u64, scope: Entry, entries: Vec<Entry>, mut out: Renderer) {
+    let shown: Vec<Renderer> = []
+    for index in 0..entries.len() {
+        let fields = entries[index].fields.clone()
+        fields.push(flag("first", index == 0))
+        fields.push(flag("last", index + 1 == entries.len()))
+        for field in scope.fields { fields.push(field.clone()) }
+        let local = Renderer {}
+        render_tokens(tokens, start, stop, Entry { fields, icon: entries[index].icon }, .Some(index), false, entries, mut local)
+        let visible = local.symbol
+        for run in local.runs {
+            if !run.separator { visible = true }
+        }
+        if visible { shown.push(move local) }
+    }
+    for index in 0..shown.len() {
+        if shown[index].symbol { out.symbol = true }
+        for run in shown[index].runs {
+            if !run.separator || index + 1 < shown.len() { out.runs.push(run.clone()) }
+        }
+    }
 }
 
 pub fn Template.has_symbol(template: Template) -> bool {

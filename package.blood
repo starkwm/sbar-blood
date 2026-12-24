@@ -32,6 +32,15 @@ Package {
             ]
         }
         Dep {
+            name: "skylight"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                tag: "v0.4.0"
+                path: "pkg/skylight"
+            }
+            allow_ffi: true
+        }
+        Dep {
             name: "configuration"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"

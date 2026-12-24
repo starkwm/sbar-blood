@@ -2,7 +2,7 @@
 namespace sbar
 
 /// The item's own symbol, else the one configured for its state, else `standard`.
-priv fn pick(item: Item, shown: bool, configured: Option<Symbol>, standard: str) -> Option<Symbol> {
+fn pick(item: Item, shown: bool, configured: Option<Symbol>, standard: str) -> Option<Symbol> {
     if !shown { return .None }
     if item.symbol.is_some() { return item.symbol.clone() }
     if configured.is_some() { return configured.clone() }
@@ -13,7 +13,7 @@ priv fn symbol_at(levels: Vec<Symbol>, step: u64) -> Option<Symbol> {
     if step < levels.len() { .Some(levels[step].clone()) } else { .None }
 }
 
-priv fn flag(name: str, value: bool) -> Field { Field { name: name.clone(), value: if value { "true" } else { "false" } } }
+fn flag(name: str, value: bool) -> Field { Field { name: name.clone(), value: if value { "true" } else { "false" } } }
 
 priv fn percentage_field(percentage: Option<i64>) -> Field {
     Field { name: "percentage", value: if percentage is .Some(n) { "$n" } else { "" } }

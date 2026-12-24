@@ -18,6 +18,13 @@
         "primaryAction": { "kind": "application", "value": "com.apple.Terminal" }
       },
       {
+        "id": "spaces",
+        "type": "spaces",
+        "priority": 1,
+        "spaces": { "scope": "display", "showSymbol": false, "tints": { "active": "#A6E3A1", "inactive": "#7F849C" } },
+        "text": "{{#workspaces}}{{name}}{{#separator}}  {{/separator}}{{/workspaces}}{{^workspaces}}{{value}}{{/workspaces}}"
+      },
+      {
         "id": "status",
         "type": "group",
         "itemSpacing": 0,

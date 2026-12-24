@@ -1,0 +1,174 @@
+/// macOS Spaces: reading them, and how a `spaces` item shows them.
+namespace sbar
+
+/// Reads the Spaces of every display, with display names in lower case. `.None` when macOS does not
+/// answer.
+pub fn read_spaces() -> Option<skylight.types.SpaceSnapshot> needs { skylight.spaces.Spaces } {
+    let snapshot = match (try skylight.spaces.Spaces.snapshot()) {
+        .Ok(found) => found.clone()
+        .Err(_) => return .None
+    }
+    for display in mut snapshot.displays {
+        // The list can lag behind during a transition, so ask for the current Space again.
+        let current = match (try skylight.spaces.Spaces.current_space(display.id)) {
+            .Ok(found) => found
+            .Err(_) => Option<skylight.types.SpaceId>.None
+        }
+        let name = display.id.value.lower()
+        if current.is_none() { current = display.current_space_id }
+        if current.is_none() && name == "main" { current = snapshot.active_space_id }
+        display.current_space_id = current
+        display.id = skylight.types.DisplayId { value: name }
+    }
+    .Some(snapshot)
+}
+
+/// The Spaces of the display with this `Screen.uuid`, or the ones all displays share.
+priv fn spaces_on(snapshot: skylight.types.SpaceSnapshot, uuid: str) -> skylight.types.DisplaySpaces {
+    for name in [uuid.clone(), "main"] {
+        for display in snapshot.displays {
+            if display.id.value == name { return display.clone() }
+        }
+    }
+    skylight.types.DisplaySpaces { id: skylight.types.DisplayId { value: uuid.clone() } }
+}
+
+/// Whether the display is showing a full-screen application.
+pub fn shows_fullscreen(snapshot: skylight.types.SpaceSnapshot, uuid: str) -> bool {
+    let display = spaces_on(snapshot, uuid)
+    for space in display.spaces {
+        if display.current_space_id == .Some(space.id) { return space.kind == .Fullscreen }
+    }
+    false
+}
+
+priv struct SpaceEntry { label: str, position: Option<u64>, icon: Option<Symbol>, active: bool, fields: Vec<Field> }
+
+priv fn describe_space(
+    settings: SpacesSettings,
+    snapshot: skylight.types.SpaceSnapshot,
+    space: skylight.types.Space,
+    position: Option<u64>,
+    active: bool,
+) -> SpaceEntry {
+    let label = "Fullscreen"
+    let icon: Option<Symbol> = .None
+    if position is .Some(at) {
+        label = "${at + 1}"
+        if at < settings.names.len() {
+            match settings.names[at] {
+                .Number => {}
+                .Text(text) => { label = text.clone() }
+                .Symbol(symbol) => { icon = .Some(symbol.clone()) }
+            }
+        }
+    }
+    SpaceEntry {
+        label: label.clone()
+        position
+        icon
+        active
+        fields: [
+            Field { name: "value", value: label.clone() }
+            Field { name: "name", value: label }
+            Field { name: "index", value: if position is .Some(at) { "${at + 1}" } else { "" } }
+            Field { name: "workspaceId", value: "${space.id.value}" }
+            flag("active", active)
+            flag("focused", snapshot.active_space_id == .Some(space.id))
+            flag("visible", snapshot.visible_space_ids().contains(space.id))
+            flag("fullscreen", space.kind == .Fullscreen)
+        ]
+    }
+}
+
+/// How the item looks on the display with this `Screen.uuid`, which matters only to `scope: display`.
+pub fn present_spaces(item: Item, settings: SpacesSettings, snapshot: skylight.types.SpaceSnapshot, uuid: str) -> Look {
+    let spaces: Vec<skylight.types.Space> = []
+    let active_id = snapshot.active_space_id
+    if settings.per_display {
+        let display = spaces_on(snapshot, uuid)
+        spaces = display.spaces.clone()
+        active_id = display.current_space_id
+    } else {
+        let seen = Set.new<skylight.types.SpaceId>()
+        for display in snapshot.displays {
+            for space in display.spaces {
+                if seen.insert(space.id) { spaces.push(space) }
+            }
+        }
+    }
+
+    let current: Option<SpaceEntry> = .None
+    let listed: Vec<SpaceEntry> = []
+    for space in spaces {
+        let active = active_id == .Some(space.id)
+        let hidden = space.kind == .Fullscreen && !settings.include_fullscreen
+        let position = if hidden { Option<u64>.None } else { Option<u64>.Some(listed.len()) }
+        let entry = describe_space(settings, snapshot, space, position, active)
+        if active { current = .Some(entry.clone()) }
+        if !hidden { listed.push(entry) }
+    }
+
+    let fields: Vec<Field> = []
+    let look = Look {}
+    let icon = false
+    if current is .Some(entry) {
+        fields = entry.fields.clone()
+        icon = entry.icon.is_some()
+        look = Look {
+            text: entry.label.clone()
+            label: if entry.position is .Some(at) {
+                "Space ${entry.label}, ${at + 1} of ${listed.len()}"
+            } else {
+                "Fullscreen Space active"
+            }
+            symbol: pick(item, settings.show_symbol, settings.available, "rectangle.3.group")
+            tint: settings.active_tint.clone()
+        }
+    } else {
+        // Without a current Space the rest cannot be trusted either.
+        listed = []
+        fields.push(Field { name: "value", value: "Spaces unavailable" })
+        look = Look {
+            text: "Spaces unavailable"
+            label: "Spaces unavailable"
+            symbol: pick(item, settings.show_symbol, settings.unavailable.symbol, "questionmark")
+            tint: settings.unavailable.tint.clone()
+        }
+    }
+    fields.push(Field { name: "id", value: item.id.clone() })
+    fields.push(Field { name: "total", value: "${listed.len()}" })
+    fields.push(flag("available", current.is_some()))
+
+    let template = if item.text is .Some(own) { own.clone() } else { Template { tokens: [.Value("value")] } }
+    let rendered = template.render_list(fields, icon, [Entry { fields: entry.fields.clone(), icon: entry.icon.is_some() } for entry in listed])
+    if template.has_symbol() && !rendered.symbol { look.symbol = .None }
+    look.text = rendered.text.clone()
+
+    let own_tint = look.tint.clone() ?? ""
+    let styled = false
+    for run in rendered.runs {
+        if run.entry.is_some() { look.tint = .None }
+        if run.entry.is_some() || run.icon { styled = true }
+    }
+    if !styled { return look }
+    for run in rendered.runs {
+        let from = if run.entry is .Some(at) { Option<SpaceEntry>.Some(listed[at].clone()) } else { current.clone() }
+        let highlighted = run.entry.is_some() && !run.separator && from is .Some(entry) && entry.active
+        let span = Span {
+            text: run.text.clone()
+            tint: if run.entry.is_none() { own_tint.clone() }
+                else if highlighted { settings.active_tint.clone() ?? "" }
+                else { settings.inactive_tint.clone() ?? "" }
+            bold: highlighted
+        }
+        if run.icon && from is .Some(entry) && entry.icon is .Some(symbol) {
+            span.text = ""
+            span.symbol = symbol.name.clone()
+            span.symbol_font = symbol.font.clone()
+            span.symbol_size = symbol.size ?? 0.0
+        }
+        look.spans.push(span)
+    }
+    look
+}

@@ -10,6 +10,10 @@ pub struct Look {
     /// Replaces the style's tint.
     pub tint: Option<str> = .None
     pub hidden: bool = false
+    /// Shown in place of `text` unless empty.
+    pub spans: Vec<Span> = []
+    /// Set for an item that looks different on each display; `on_display` works out the rest.
+    pub spaces: Option<skylight.types.SpaceSnapshot> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -45,9 +49,15 @@ pub enum Reading {
     Network(Connection)
     /// Recent CPU use in percent, oldest first.
     Cpu(Vec<f64>)
+    Spaces(skylight.types.SpaceSnapshot)
 }
 
 pub fn present(item: Item, reading: Reading) -> Look {
+    if item.settings is .Spaces(settings) {
+        let snapshot = if reading is .Spaces(found) { found.clone() } else { skylight.types.SpaceSnapshot {} }
+        if settings.per_display { return Look { spaces: .Some(snapshot) } }
+        return present_spaces(item, settings, snapshot, "")
+    }
     let fields: Vec<Field> = [Field { name: "id", value: item.id.clone() }]
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
@@ -76,7 +86,7 @@ pub fn present(item: Item, reading: Reading) -> Look {
         } else {
             present_missing(item)
         }
-        .None => {
+        .None | .Spaces(_) => {
             let text = if reading is .Text(found) { found.clone() } else { "" }
             fields.push(Field { name: "name", value: text.clone() })
             Look { text: text.clone(), label: text, symbol: item.symbol.clone() }
@@ -90,6 +100,13 @@ pub fn present(item: Item, reading: Reading) -> Look {
     if !described { look.label = rendered.text.clone() }
     look.text = rendered.text.clone()
     look
+}
+
+/// What the item shows on the display with this `Screen.uuid`.
+pub fn Look.on_display(look: Look, item: Item, uuid: str) -> Look {
+    let .Some(snapshot) = look.spaces else { return look.clone() }
+    let .Spaces(settings) = item.settings else { return look.clone() }
+    present_spaces(item, settings, snapshot, uuid)
 }
 
 priv fn present_missing(item: Item) -> Look { Look { text: "—", label: "—", symbol: item.symbol.clone() } }

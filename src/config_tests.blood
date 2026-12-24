@@ -139,3 +139,20 @@ test "decode checks battery, volume, network and CPU settings" {
         assert item_error("{\"id\":\"a\",\"type\":\"cpu\",\"cpu\":null}") == "ok"
     }
 }
+
+priv fn spaces_error(settings: str) -> str needs { Bar } {
+    item_error("{\"id\":\"a\",\"type\":\"spaces\",\"spaces\":{$settings}}")
+}
+
+test "decode checks Spaces settings" {
+    provide { fake.Bar } {
+        assert spaces_error("\"names\":[\"Code\",null,\"\",{\"symbol\":\"globe\"}],\"scope\":\"display\"") == "ok"
+        assert spaces_error("\"scope\":\"all\"") == "items.left[0].spaces.scope: Unexpected value 'all'."
+        assert spaces_error("\"names\":\"Code\"") == "items.left[0].spaces.names: Expected an array."
+        assert spaces_error("\"names\":[1]") == "items.left[0].spaces.names[0]: Expected text or a symbol."
+        assert spaces_error("\"names\":[{}]") == "items.left[0].spaces.names[0].symbol: Required value is missing."
+        assert spaces_error("\"names\":[{\"symbol\":\" \"}]").ends_with("must not be blank.")
+        assert spaces_error("\"tints\":{\"active\":\"red\"}").starts_with("items.left[0].spaces.tints.active:")
+        assert spaces_error("\"showValue\":true").contains("was removed")
+    }
+}

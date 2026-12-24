@@ -291,6 +291,7 @@ priv fn content_of(item: Item, style: ItemStyle, look: Look) -> Content {
     let size = style.font_size ?? 13.0
     let content = Content {
         text: look.text.clone()
+        spans: look.spans.clone()
         symbol_size: size
         symbol_weight: own(first(style.symbol_font_weight, style.font_weight), "regular")
         symbol_right: item.symbol_right

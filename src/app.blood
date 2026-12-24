@@ -17,6 +17,10 @@ pub struct App {
     cpu: CpuHistory = CpuHistory {}
     /// When to sample the CPU next, while an item shows it.
     cpu_due: Option<u64> = .None
+    spaces: Option<skylight.types.SpaceSnapshot> = .None
+    /// When to read the Spaces next, and how often they have been incomplete since they changed.
+    spaces_due: Option<u64> = .None
+    spaces_tries: u64 = 0
     last_job: u32 = 0
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
@@ -47,10 +51,18 @@ pub struct Snapshot {
 /// How long a triggered command waits for further triggers.
 priv const TRIGGER_DELAY_NS: u64 = 50_000_000
 priv const CPU_INTERVAL_NS: u64 = 2_000_000_000
+/// How long to let a burst of Space changes settle.
+priv const SPACES_DELAY_NS: u64 = 50_000_000
+/// A desktop transition can leave the Spaces incomplete for a moment, so they are read again.
+priv const SPACES_RETRY_NS: u64 = 100_000_000
+priv const SPACES_RETRIES: u64 = 3
 
-pub fn App.new(path: str, front_application: str) -> App needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } fails { ConfigError } {
+pub fn App.new(path: str, front_application: str) -> App needs {
+    Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock, std.sys.Fs,
+} fails { ConfigError } {
     let config = Configuration.decode(std.bytes.of_str(DEFAULT_CONFIG))?
     let app = App { path: path.clone(), config, front_application: front_application.clone() }
+    app.start_spaces()
     app.reload()
     app
 }
@@ -91,6 +103,7 @@ pub fn load_config(path: str, allow_missing: bool) -> Configuration needs { Bar,
 pub fn App.render(mut app: App) needs { Bar } {
     let kept: Vec<u32> = []
     let anchors: Vec<Node> = []
+    let anchor_looks: Vec<Look> = []
     let position: u64 = 0
     for screen in Bar.screens() {
         let shown = match app.config.bar.displays {
@@ -100,18 +113,24 @@ pub fn App.render(mut app: App) needs { Bar } {
         }
         position += 1
         if !shown { continue }
-        let panel = layout_panel(app.config, screen, app.looks, app.generation)
+        // The bar's own Space would otherwise keep it above a full-screen application.
+        if app.spaces is .Some(spaces) && shows_fullscreen(spaces, screen.uuid) { continue }
+        let looks = [app.looks[i].on_display(app.config.items[i], screen.uuid) for i in 0..app.looks.len()]
+        let panel = layout_panel(app.config, screen, looks, app.generation)
         Bar.render(panel)
         kept.push(screen.id)
-        if screen.id == app.popup_display { anchors = move panel.items }
+        if screen.id == app.popup_display {
+            anchors = move panel.items
+            anchor_looks = move looks
+        }
     }
     // Closing popovers before their panel keeps AppKit from detaching them itself.
-    app.render_popups(anchors)
+    app.render_popups(anchors, anchor_looks)
     Bar.retain(kept)
 }
 
 /// Updates the open popovers, closing any whose item is no longer in `anchors`, the nodes one level up.
-priv fn App.render_popups(mut app: App, anchors: Vec<Node>) needs { Bar } {
+priv fn App.render_popups(mut app: App, anchors: Vec<Node>, looks: Vec<Look>) needs { Bar } {
     let nodes = anchors.clone()
     let depth: u64 = 0
     while depth < app.open.len() {
@@ -125,7 +144,7 @@ priv fn App.render_popups(mut app: App, anchors: Vec<Node>) needs { Bar } {
             return
         }
         depth += 1
-        let popup = layout_popup(app.config, index, nodes, app.looks)
+        let popup = layout_popup(app.config, index, nodes, looks)
         popup.display = app.popup_display
         popup.depth = depth
         popup.generation = app.generation
@@ -194,13 +213,16 @@ priv fn App.live(app: App, item: Item) -> Reading {
         .Battery => if app.battery is .Some(battery) { .Battery(battery) } else { .None }
         .Volume => if app.volume is .Some(volume) { .Volume(volume) } else { .None }
         .Network => if app.network is .Some(connection) { .Network(connection) } else { .None }
+        .Spaces => if app.spaces is .Some(spaces) { .Spaces(spaces.clone()) } else { .None }
         .Cpu => if app.cpu.samples.is_empty() { .None } else { .Cpu(app.cpu.samples.clone()) }
         _ => .None
     }
 }
 
-pub fn App.set_front_application(mut app: App, name: str) needs { Bar } {
+pub fn App.set_front_application(mut app: App, name: str) needs { Bar, std.sys.Clock } {
     app.front_application = name.clone()
+    // Full-screen applications have Spaces of their own.
+    app.spaces_changed()
     app.fill_snapshots()
     app.update()
 }
@@ -219,6 +241,39 @@ pub fn App.sense(mut app: App) needs { Bar, Sensors } {
     app.read_sensors()
     app.fill_snapshots()
     app.update()
+}
+
+/// Reads the Spaces again once they have settled.
+pub fn App.spaces_changed(mut app: App) needs { std.sys.Clock } {
+    app.spaces_due = .Some(std.sys.Clock.now() + SPACES_DELAY_NS)
+    app.spaces_tries = 0
+}
+
+priv fn App.start_spaces(mut app: App) needs { skylight.spaces.Spaces, std.sys.Clock } {
+    app.spaces = read_spaces()
+    app.spaces_due = .None
+    if !are_complete(app.spaces) { app.spaces_changed() }
+}
+
+priv fn are_complete(spaces: Option<skylight.types.SpaceSnapshot>) -> bool {
+    if spaces is .Some(found) { found.is_complete() } else { false }
+}
+
+/// Reads the Spaces, keeping the old ones while the new are incomplete.
+priv fn App.check_spaces(mut app: App) needs { Bar, skylight.spaces.Spaces, std.sys.Clock } {
+    let found = read_spaces()
+    if !are_complete(found) && app.spaces_tries < SPACES_RETRIES {
+        app.spaces_tries += 1
+        app.spaces_due = .Some(std.sys.Clock.now() + SPACES_RETRY_NS)
+        return
+    }
+    app.spaces_due = .None
+    if found == app.spaces { return }
+    app.spaces = move found
+    app.fill_snapshots()
+    app.looks = app.current_looks()
+    // Even when no item changes, a display may have gained or lost a full-screen application.
+    app.render()
 }
 
 priv fn App.shows(app: App, kind: ItemType) -> bool {
@@ -310,7 +365,7 @@ priv fn same_script(a: Item, b: Item) -> bool {
 /// as it does without a refresh policy.
 priv fn holds_value(item: Item) -> bool {
     match item.kind {
-        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu => {}
+        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Spaces => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -375,7 +430,7 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
 
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
-    let next = app.cpu_due
+    let next = earliest(app.cpu_due, app.spaces_due)
     for run in app.commands { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
     let .Some(due) = next else { return .None }
@@ -390,9 +445,10 @@ priv fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 /// Refreshes every item whose time has come.
-pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
+pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock } {
     let now = std.sys.Clock.now()
     if app.cpu_due is .Some(due) && due <= now { app.sample_cpu() }
+    if app.spaces_due is .Some(due) && due <= now { app.check_spaces() }
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
     }
@@ -427,7 +483,7 @@ priv fn App.answers(app: App, id: str, event: str) -> bool {
     if item.refresh is .Some(refresh) { refresh.event == .Some(event.clone()) } else { false }
 }
 
-/// Stops commands and CPU sampling while the Mac sleeps.
+/// Stops commands, CPU sampling and reading Spaces while the Mac sleeps.
 pub fn App.suspend(mut app: App) needs { Shell } {
     for run in app.commands {
         if run.job != 0 { Shell.cancel(run.job) }
@@ -436,13 +492,16 @@ pub fn App.suspend(mut app: App) needs { Shell } {
     app.snapshots.clear()
     app.cpu = CpuHistory {}
     app.cpu_due = .None
+    app.spaces_due = .None
 }
 
 /// Starts every command and snapshot afresh.
-pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
+pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock } {
     app.suspend()
+    app.start_spaces()
     app.start_items(app.config.clone())
-    app.update()
+    app.looks = app.current_looks()
+    app.render()
 }
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.

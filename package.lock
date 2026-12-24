@@ -33,5 +33,15 @@ Lock {
       allow_ffi: true
       allow_callbacks: ["stark_macos_app_changed", "stark_macos_layout_changed", "stark_macos_ready", "stark_macos_tap"]
     }
+    LockedDep {
+      name: "skylight"
+      url: "https://github.com/starkwm/stark-blood.git"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "1b8a64216338de21353de3c9e19638aca1ee0c74"
+      hash: "blake3:ea2fea7f22da6cf1c6fa32c6a62026384776f7bb2060fca34ae228ab50d54ba7"
+      path: "pkg/skylight"
+      allow_ffi: true
+    }
   ]
 }

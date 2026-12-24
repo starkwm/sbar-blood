@@ -32,9 +32,10 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 
 ## What works
 
-- **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu` and nested `group`
+- **Bar:** top or bottom, height, margins, window level, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `spaces` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
+- **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
@@ -51,7 +52,6 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
 - A `cpu` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying at `CPU —`.
 - A `spacer` inside a `group` keeps its minimum width.
-- The bar moves with desktop transitions instead of staying in its own Space.
 
 ## Development
 
@@ -61,7 +61,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` reads the battery, volume, network and CPU, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` reads the battery, volume, network and CPU, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 ## License
 

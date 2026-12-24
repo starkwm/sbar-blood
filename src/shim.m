@@ -1,11 +1,12 @@
 // AppKit panels, text and clicks for sbar. Every call runs on the main thread.
 // Structured values cross the boundary as UTF-8 JSON; see bar.blood for their shapes.
 #import <AppKit/AppKit.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5 };
+enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5, EVENT_SPACES = 6 };
 
 /// Matches `Packet` in bar.blood.
 typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
@@ -13,7 +14,7 @@ typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
 static CFRunLoopObserverRef observer;
-static id screenToken, sleepToken, wakeToken, outsideMonitor;
+static id screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor;
 /// The open popovers; the one at position 0 has depth 1.
 static NSMutableArray<NSPopover *> *popovers;
 
@@ -70,19 +71,64 @@ static NSFont *font(NSString *family, double size, NSString *weightName) {
     return [NSFont monospacedDigitSystemFontOfSize:size weight:weight(weightName)];
 }
 
-static NSAttributedString *styled(NSString *text, NSFont *face, NSColor *tint) {
+static NSParagraphStyle *truncating(void) {
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
     style.lineBreakMode = NSLineBreakByTruncatingTail;
+    return style;
+}
+
+static NSAttributedString *styled(NSString *text, NSFont *face, NSColor *tint) {
     return [[NSAttributedString alloc] initWithString:text attributes:@{
         NSFontAttributeName : face,
         NSForegroundColorAttributeName : tint,
-        NSParagraphStyleAttributeName : style,
+        NSParagraphStyleAttributeName : truncating(),
     }];
 }
 
-static NSAttributedString *label(NSDictionary *content, NSColor *tint) {
-    return styled(content[@"text"],
-        font(content[@"font_family"], [content[@"font_size"] doubleValue], content[@"font_weight"]), tint);
+static NSImage *systemSymbol(NSString *name, double size, NSString *weightName) {
+    NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    return [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration
+        configurationWithPointSize:size weight:weight(weightName)]];
+}
+
+static NSImage *tinted(NSImage *image, NSSize size, NSColor *tint) {
+    return [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect bounds) {
+        [image drawInRect:bounds];
+        [tint set];
+        NSRectFillUsingOperation(bounds, NSCompositingOperationSourceIn);
+        return YES;
+    }];
+}
+
+/// The item's text, or its spans joined up. `plain` ignores their own colors, for hovering.
+static NSAttributedString *label(NSDictionary *content, NSColor *tint, BOOL plain) {
+    double size = [content[@"font_size"] doubleValue];
+    NSFont *face = font(content[@"font_family"], size, content[@"font_weight"]);
+    NSArray *spans = content[@"spans"];
+    if (!spans.count) return [content[@"text"] length] ? styled(content[@"text"], face, tint) : nil;
+
+    NSMutableAttributedString *joined = [NSMutableAttributedString new];
+    for (NSDictionary *span in spans) {
+        BOOL bold = [span[@"bold"] boolValue];
+        NSColor *own = plain ? tint : color(span[@"tint"], tint);
+        double points = [span[@"symbol_size"] doubleValue] ?: size;
+        if (![span[@"symbol"] length]) {
+            NSFont *used = bold ? font(content[@"font_family"], size, @"bold") : face;
+            [joined appendAttributedString:styled(span[@"text"], used, own)];
+        } else if ([span[@"symbol_font"] length]) {
+            NSFont *used = font(span[@"symbol_font"], points, bold ? @"bold" : @"regular");
+            [joined appendAttributedString:styled(span[@"symbol"], used, own)];
+        } else {
+            NSImage *image = systemSymbol(span[@"symbol"], points, bold ? @"bold" : content[@"symbol_weight"]);
+            if (!image) continue;
+            NSTextAttachment *icon = [NSTextAttachment new];
+            icon.image = tinted(image, image.size, own);
+            icon.bounds = NSMakeRect(0, (face.capHeight - image.size.height) / 2, image.size.width, image.size.height);
+            [joined appendAttributedString:[NSAttributedString attributedStringWithAttachment:icon]];
+        }
+    }
+    [joined addAttribute:NSParagraphStyleAttributeName value:truncating() range:NSMakeRange(0, joined.length)];
+    return joined.length ? joined : nil;
 }
 
 static NSAttributedString *glyph(NSDictionary *content, NSColor *tint) {
@@ -93,10 +139,7 @@ static NSAttributedString *glyph(NSDictionary *content, NSColor *tint) {
 
 static NSImage *symbolImage(NSDictionary *content) {
     if (![content[@"symbol"] length] || [content[@"symbol_font"] length]) return nil;
-    NSImage *image = [NSImage imageWithSystemSymbolName:content[@"symbol"] accessibilityDescription:nil];
-    return [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration
-        configurationWithPointSize:[content[@"symbol_size"] doubleValue]
-                            weight:weight(content[@"symbol_weight"])]];
+    return systemSymbol(content[@"symbol"], [content[@"symbol_size"] doubleValue], content[@"symbol_weight"]);
 }
 
 static NSSize ceiled(NSSize size) { return NSMakeSize(ceil(size.width), ceil(size.height)); }
@@ -229,14 +272,8 @@ static NSRect rectOf(NSDictionary *value) {
     }
     NSImage *image = symbolImage(content);
     if (!image) return;
-    NSImage *tinted = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect bounds) {
-        [image drawInRect:bounds];
-        [tint set];
-        NSRectFillUsingOperation(bounds, NSCompositingOperationSourceIn);
-        return YES;
-    }];
-    [tinted drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
-              fraction:1 respectFlipped:YES hints:nil];
+    [tinted(image, size, tint) drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                                 fraction:1 respectFlipped:YES hints:nil];
 }
 
 - (void)drawItem:(NSDictionary *)item hovering:(BOOL)hovering {
@@ -247,7 +284,8 @@ static NSRect rectOf(NSDictionary *value) {
         NSRectFillUsingOperation(rectOf(item[@"inner"]), NSCompositingOperationSourceOver);
         return;
     }
-    if (hovering) tint = color(item[@"hover_tint"], tint);
+    BOOL recolored = hovering && [item[@"hover_tint"] length];
+    if (recolored) tint = color(item[@"hover_tint"], tint);
 
     double radius = [item[@"radius"] doubleValue];
     NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:radius yRadius:radius];
@@ -270,7 +308,7 @@ static NSRect rectOf(NSDictionary *value) {
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(inner);
     NSSize icon = symbolSize(content);
-    NSAttributedString *text = [content[@"text"] length] ? label(content, tint) : nil;
+    NSAttributedString *text = label(content, tint, recolored);
     double gap = icon.width > 0 && text ? 4 : 0;
     double textWidth = MIN(ceil(text.size.width), MAX(0, inner.size.width - icon.width - gap));
     double x = inner.origin.x;
@@ -320,6 +358,68 @@ static NSImage *roundedMask(double radius) {
     mask.resizingMode = NSImageResizingModeStretch;
     return mask;
 }
+
+// A Space of the bar's own, which stays put while desktops slide past. The functions are private to
+// SkyLight, as in sbar and SketchyBar (https://github.com/FelixKratz/SketchyBar/blob/master/src/window.c);
+// without them the panels fall back on their collection behavior. None of them reports a result.
+static struct {
+    int (*connection)(void);
+    uint64_t (*create)(int, int, CFDictionaryRef);
+    void (*set_level)(int, uint64_t, int);
+    void (*show)(int, CFArrayRef);
+    void (*add)(int, uint64_t, CFArrayRef, int);
+    void (*hide)(int, CFArrayRef);
+    void (*destroy)(int, uint64_t);
+} skylight;
+static uint64_t barSpace;
+
+static void openSpace(void) {
+    void *library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL);
+    if (!library) return;
+    skylight.connection = dlsym(library, "SLSMainConnectionID");
+    skylight.create = dlsym(library, "SLSSpaceCreate");
+    skylight.set_level = dlsym(library, "SLSSpaceSetAbsoluteLevel");
+    skylight.show = dlsym(library, "SLSShowSpaces");
+    skylight.add = dlsym(library, "SLSSpaceAddWindowsAndRemoveFromSpaces");
+    skylight.hide = dlsym(library, "SLSHideSpaces");
+    skylight.destroy = dlsym(library, "SLSSpaceDestroy");
+    if (!skylight.connection || !skylight.create || !skylight.set_level || !skylight.show || !skylight.add
+        || !skylight.hide || !skylight.destroy) return;
+    int connection = skylight.connection();
+    if (connection) barSpace = skylight.create(connection, 1, NULL);
+    if (!barSpace) return;
+    skylight.set_level(connection, barSpace, 0);
+    skylight.show(connection, (__bridge CFArrayRef)@[ @(barSpace) ]);
+}
+
+/// Moves the panel out of the ordinary Spaces and into the bar's.
+static void joinSpace(NSPanel *panel) {
+    if (!barSpace || panel.windowNumber <= 0) return;
+    skylight.add(skylight.connection(), barSpace, (__bridge CFArrayRef)@[ @(panel.windowNumber) ], 0x7);
+}
+
+/// Call after closing every panel.
+static void closeSpace(void) {
+    if (!barSpace) return;
+    skylight.hide(skylight.connection(), (__bridge CFArrayRef)@[ @(barSpace) ]);
+    skylight.destroy(skylight.connection(), barSpace);
+    barSpace = 0;
+}
+
+/// Mission Control can add, remove and reorder desktops without switching to another one.
+@interface SbarSpaceObserver : NSObject
+@property NSUserDefaults *defaults;
+@end
+
+@implementation SbarSpaceObserver
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    // The change can arrive on another thread. A packet is small enough to be written whole.
+    post((Packet){.kind = EVENT_SPACES});
+}
+@end
+
+static SbarSpaceObserver *spaceObserver;
+static NSString *const spaceLayoutKey = @"SpacesDisplayConfiguration";
 
 static NSPanel *makePanel(void) {
     SbarPanel *panel = [[SbarPanel alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
@@ -406,6 +506,15 @@ int32_t sbar_start(void) {
                                         usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SLEEP}); }];
         wakeToken = [workspace addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil
                                        usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_WAKE}); }];
+        spaceToken = [workspace addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil
+                                        usingBlock:^(NSNotification *note) {
+            for (NSPanel *panel in panels.allValues) joinSpace(panel);
+            post((Packet){.kind = EVENT_SPACES});
+        }];
+        spaceObserver = [SbarSpaceObserver new];
+        spaceObserver.defaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.spaces"];
+        [spaceObserver.defaults addObserver:spaceObserver forKeyPath:spaceLayoutKey options:0 context:NULL];
+        openSpace();
         return ends[0];
     }
 }
@@ -416,13 +525,17 @@ void sbar_stop(void) {
         [NSNotificationCenter.defaultCenter removeObserver:screenToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:sleepToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:wakeToken];
-        screenToken = sleepToken = wakeToken = nil;
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:spaceToken];
+        screenToken = sleepToken = wakeToken = spaceToken = nil;
+        [spaceObserver.defaults removeObserver:spaceObserver forKeyPath:spaceLayoutKey];
+        spaceObserver = nil;
         CFRunLoopObserverInvalidate(observer);
         CFRelease(observer);
         observer = NULL;
         sbar_close_popups(0);
         for (NSPanel *panel in panels.allValues) [panel close];
         panels = nil;
+        closeSpace();
         close(ends[0]);
         close(ends[1]);
         ends[0] = ends[1] = -1;
@@ -452,8 +565,12 @@ int64_t sbar_screens(uint8_t *out, size_t capacity) {
             double bottom = MIN(NSMinY(left), NSMinY(right));
             NSRect notch = notched ? NSMakeRect(NSMaxX(left), bottom, NSMinX(right) - NSMaxX(left),
                                          NSMaxY(screen.frame) - bottom) : NSZeroRect;
+            NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+            CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(number.unsignedIntValue);
+            NSString *name = uuid ? CFBridgingRelease(CFUUIDCreateString(NULL, uuid)) : @"";
+            if (uuid) CFRelease(uuid);
             [screens addObject:@{
-                @"id" : screen.deviceDescription[@"NSScreenNumber"], @"name" : screen.localizedName,
+                @"id" : number, @"name" : screen.localizedName, @"uuid" : name.lowercaseString,
                 @"frame" : encodeRect(screen.frame), @"visible" : encodeRect(screen.visibleFrame),
                 @"notch" : encodeRect(notch),
             }];
@@ -465,7 +582,7 @@ int64_t sbar_screens(uint8_t *out, size_t capacity) {
 void sbar_measure(const uint8_t *bytes, size_t length, double *width, double *height) {
     @autoreleasepool {
         NSDictionary *content = parse(bytes, length);
-        NSSize text = [content[@"text"] length] ? ceiled(label(content, NSColor.labelColor).size) : NSZeroSize;
+        NSSize text = ceiled(label(content, NSColor.labelColor, NO).size);
         NSSize icon = symbolSize(content);
         *width = text.width + icon.width + (text.width > 0 && icon.width > 0 ? 4 : 0);
         *height = MAX(text.height, icon.height);
@@ -482,7 +599,8 @@ void sbar_render(const uint8_t *bytes, size_t length) {
         panel.level = [level isEqual:@"statusBar"] ? NSStatusWindowLevel
             : [level isEqual:@"screenSaver"] ? NSScreenSaverWindowLevel : NSFloatingWindowLevel;
         NSRect frame = rectOf(value[@"frame"]);
-        if (!NSEqualRects(panel.frame, frame)) [panel setFrame:frame display:NO];
+        BOOL moved = !panel.visible || !NSEqualRects(panel.frame, frame);
+        if (moved) [panel setFrame:frame display:NO];
         SbarView *view = panel.contentView.subviews.lastObject;
         BOOL blurred = ![value[@"background"] length];
         double radius = [value[@"radius"] doubleValue];
@@ -491,6 +609,7 @@ void sbar_render(const uint8_t *bytes, size_t length) {
         view.blur.hidden = !blurred;
         view.panel = value;
         if (!panel.visible) [panel orderFrontRegardless];
+        if (moved) joinSpace(panel);
     }
 }
 

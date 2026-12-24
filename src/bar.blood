@@ -1,10 +1,25 @@
 /// The macOS side of the bar: screens, text measurement, panels and clicks.
 namespace sbar
 
+/// Part of a text, with its own color. It is an icon when `symbol` is set.
+@derive(Eq, Show, std.Json)
+pub struct Span {
+    pub text: str = ""
+    pub symbol: str = ""
+    pub symbol_font: str = ""
+    /// 0 for the size of the text around it.
+    pub symbol_size: f64 = 0.0
+    /// Empty for the item's own.
+    pub tint: str = ""
+    pub bold: bool = false
+}
+
 /// Symbol and text drawn together. An empty string leaves that part out.
 @derive(Eq, std.Json)
 pub struct Content {
     pub text: str = ""
+    /// Drawn in place of `text` unless empty.
+    pub spans: Vec<Span> = []
     /// An SF Symbol name, or literal text when `symbol_font` is set.
     pub symbol: str = ""
     pub symbol_font: str = ""
@@ -30,6 +45,8 @@ pub fn Frame.top(f: Frame) -> f64 { f.y + f.height }
 pub struct Screen {
     pub id: u32
     pub name: str
+    /// The window server's name for it, in lower case.
+    pub uuid: str = ""
     pub frame: Frame
     pub visible: Frame
     pub notch: Frame = Frame {}
@@ -108,6 +125,8 @@ pub enum BarEvent {
     /// The Mac is about to sleep.
     Sleeping
     Woke
+    /// The Spaces, or which of them is active, may have changed.
+    SpacesChanged
 }
 
 pub service Bar {
@@ -182,6 +201,7 @@ pub layer Bar.Live: Bar needs { AppKit } {
             3 => .Some(.Missed { depth })
             4 => .Some(.Sleeping)
             5 => .Some(.Woke)
+            6 => .Some(.SpacesChanged)
             _ => .None
         }
     }
