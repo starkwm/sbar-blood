@@ -1,0 +1,123 @@
+/// Battery, volume, network and CPU readings from macOS.
+namespace sbar
+
+/// `percentage` is `.None` on a Mac without a battery.
+@derive(Copy, Eq, Show)
+pub struct Battery { pub percentage: Option<i64>, pub charging: bool, pub plugged_in: bool }
+
+/// `percentage` is `.None` for an output whose volume cannot be read.
+@derive(Copy, Eq, Show)
+pub struct Volume { pub percentage: Option<i64>, pub muted: bool, pub available: bool }
+
+/// The kind of network the Mac is using.
+@derive(Copy, Eq, Show)
+pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
+
+/// Time spent by every core, in counters that wrap around.
+@derive(Copy, Eq, Show)
+pub struct CpuTicks { pub busy: u32, pub idle: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Watched { pub battery: bool = false, pub volume: bool = false, pub network: bool = false }
+
+pub service Sensors {
+    /// Returns a descriptor that is readable after a watched reading changes.
+    fn open() -> Option<i32>
+    /// Watches these readings and no others.
+    fn watch(readings: Watched)
+    /// Whether a watched reading may have changed since the last call.
+    fn changed() -> bool
+    fn battery() -> Option<Battery>
+    fn volume() -> Volume
+    /// `.None` until macOS first reports it, soon after watching starts.
+    fn network() -> Option<Connection>
+    fn cpu() -> Option<CpuTicks>
+    fn close()
+}
+
+pub extern service SensorKit {
+    fn open() -> i32 = "sbar_sensors_open"
+    fn watch(wanted: u32) = "sbar_sensors_watch"
+    fn changed() -> i32 = "sbar_sensors_changed"
+    fn battery(mut percentage: i32, mut charging: i32, mut plugged_in: i32) -> i32 = "sbar_battery"
+    fn volume(mut percentage: i32, mut muted: i32) -> i32 = "sbar_volume"
+    fn network() -> i32 = "sbar_network"
+    fn cpu(mut busy: u32, mut idle: u32) -> i32 = "sbar_cpu"
+    fn close() = "sbar_sensors_close"
+}
+
+priv fn known(percentage: i32) -> Option<i64> { if percentage < 0 { .None } else { .Some(percentage.to_i64()) } }
+
+pub layer Sensors.Live: Sensors needs { SensorKit } {
+    fn open() -> Option<i32> {
+        let fd = SensorKit.open()
+        if fd < 0 { .None } else { .Some(fd) }
+    }
+    fn watch(readings: Watched) {
+        let wanted: u32 = 0
+        if readings.battery { wanted += 1 }
+        if readings.volume { wanted += 2 }
+        if readings.network { wanted += 4 }
+        SensorKit.watch(wanted)
+    }
+    fn changed() -> bool { SensorKit.changed() != 0 }
+    fn battery() -> Option<Battery> {
+        let percentage: i32 = 0
+        let charging: i32 = 0
+        let plugged_in: i32 = 0
+        if SensorKit.battery(mut percentage, mut charging, mut plugged_in) == 0 { return .None }
+        .Some(Battery { percentage: known(percentage), charging: charging != 0, plugged_in: plugged_in != 0 })
+    }
+    fn volume() -> Volume {
+        let percentage: i32 = 0
+        let muted: i32 = 0
+        let available = SensorKit.volume(mut percentage, mut muted) != 0
+        Volume { percentage: known(percentage), muted: muted != 0, available }
+    }
+    fn network() -> Option<Connection> {
+        match SensorKit.network() {
+            0 => .Some(.Wifi)
+            1 => .Some(.Ethernet)
+            2 => .Some(.Cellular)
+            3 => .Some(.Other)
+            4 => .Some(.Offline)
+            _ => .None
+        }
+    }
+    fn cpu() -> Option<CpuTicks> {
+        let busy: u32 = 0
+        let idle: u32 = 0
+        if SensorKit.cpu(mut busy, mut idle) == 0 { return .None }
+        .Some(CpuTicks { busy, idle })
+    }
+    fn close() { SensorKit.close() }
+}
+
+priv const MAX_SAMPLES: u64 = 30
+priv const MAX_GAP_NS: u64 = 10_000_000_000
+
+/// Recent CPU use, in percent, from successive tick counts.
+@derive(Eq)
+pub struct CpuHistory {
+    pub samples: Vec<f64> = []
+    ticks: Option<CpuTicks> = .None
+    at: u64 = 0
+}
+
+/// Adds the use since the last call. A failed read, or too long a gap, starts over.
+pub fn CpuHistory.record(mut history: CpuHistory, ticks: Option<CpuTicks>, now: u64) {
+    let previous = history.ticks
+    let elapsed = now - history.at
+    history.ticks = ticks
+    history.at = now
+    if previous is .Some(before) && ticks is .Some(after) && elapsed <= MAX_GAP_NS {
+        let busy = after.busy.wrapping_sub(before.busy).to_f64()
+        let total = busy + after.idle.wrapping_sub(before.idle).to_f64()
+        if total > 0.0 {
+            history.samples.push(busy / total * 100.0)
+            if history.samples.len() > MAX_SAMPLES { history.samples = history.samples.slice(1, history.samples.len()) }
+            return
+        }
+    }
+    history.samples.clear()
+}

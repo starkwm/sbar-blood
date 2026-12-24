@@ -31,34 +31,70 @@ pub struct CommandState {
     pub error: str = ""
 }
 
-/// Presents an item whose own value is `value`. Command items use `state` instead.
-pub fn present(item: Item, value: str, state: CommandState) -> Look {
-    let look = if item.command is .Some(command) {
-        present_command(item, command, state)
-    } else {
-        Look { text: value.clone(), label: value.clone(), symbol: item.symbol.clone() }
+/// What an item knows, taken together so that a refresh policy can hold on to all of it.
+@derive(Eq, Show)
+pub enum Reading {
+    /// Nothing yet.
+    None
+    Text(str)
+    /// Milliseconds since 1970.
+    Time(i64)
+    Command(CommandState)
+    Battery(Battery)
+    Volume(Volume)
+    Network(Connection)
+    /// Recent CPU use in percent, oldest first.
+    Cpu(Vec<f64>)
+}
+
+pub fn present(item: Item, reading: Reading) -> Look {
+    let fields: Vec<Field> = [Field { name: "id", value: item.id.clone() }]
+    // Whether the provider describes itself, whatever text the item shows.
+    let described = match item.settings {
+        .None => false
+        .Command(_) | .Cpu(_) => true
+        _ => reading != .None
+    }
+    let look = match item.settings {
+        .Command(command) => {
+            let state = if reading is .Command(found) { found.clone() } else { CommandState {} }
+            present_command(item, command, state, mut fields)
+        }
+        .Cpu(settings) => present_cpu(item, settings, if reading is .Cpu(found) { found.clone() } else { [] }, mut fields)
+        .Battery(settings) => if reading is .Battery(battery) {
+            present_battery(item, settings, battery, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Volume(settings) => if reading is .Volume(volume) {
+            present_volume(item, settings, volume, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Network(settings) => if reading is .Network(connection) {
+            present_network(item, settings, connection, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .None => {
+            let text = if reading is .Text(found) { found.clone() } else { "" }
+            fields.push(Field { name: "name", value: text.clone() })
+            Look { text: text.clone(), label: text, symbol: item.symbol.clone() }
+        }
     }
     let .Some(template) = item.text else { return look }
 
-    let status = match state.status {
-        .Running => "running"
-        .Success => "success"
-        .Failure => "failure"
-    }
-    let rendered = template.render([
-        Field { name: "value", value: look.text.clone() },
-        Field { name: "id", value: item.id.clone() },
-        Field { name: "name", value: value.clone() },
-        Field { name: "status", value: status },
-        Field { name: "error", value: state.error.clone() },
-    ])
+    fields.push(Field { name: "value", value: look.text.clone() })
+    let rendered = template.render(fields)
     if template.has_symbol() && !rendered.symbol { look.symbol = .None }
-    if item.command.is_none() { look.label = rendered.text.clone() }
+    if !described { look.label = rendered.text.clone() }
     look.text = rendered.text.clone()
     look
 }
 
-priv fn present_command(item: Item, command: ShellCommand, state: CommandState) -> Look {
+priv fn present_missing(item: Item) -> Look { Look { text: "—", label: "—", symbol: item.symbol.clone() } }
+
+priv fn present_command(item: Item, command: ShellCommand, state: CommandState, mut fields: Vec<Field>) -> Look {
     let failed = state.status == .Failure
     let shown = if failed && command.on_error != .KeepLast { Option<CommandValue>.None } else { state.last_success.clone() }
     let appearance = match state.status {
@@ -66,6 +102,15 @@ priv fn present_command(item: Item, command: ShellCommand, state: CommandState) 
         .Success => command.success.clone()
         .Failure => command.failure.clone()
     }
+    fields.push(Field {
+        name: "status"
+        value: match state.status {
+            .Running => "running"
+            .Success => "success"
+            .Failure => "failure"
+        }
+    })
+    fields.push(Field { name: "error", value: state.error.clone() })
     let look = Look { symbol: appearance.symbol.clone(), tint: appearance.tint.clone() }
     if shown is .Some(value) {
         look.text = value.text.clone()

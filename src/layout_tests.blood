@@ -3,7 +3,7 @@ namespace sbar
 priv fn panel_of(items: str, screen: Screen, theme: str = "{\"horizontalPadding\":0}") -> Panel needs { Bar } fails { ConfigError } {
     let json = "{\"schemaVersion\":1,\"bar\":{},\"theme\":$theme,\"items\":$items}"
     let config = Configuration.decode(std.bytes.of_str(json))?
-    layout_panel(config, screen, [present(item, "", CommandState {}) for item in config.items], 1)
+    layout_panel(config, screen, [present(item, .None) for item in config.items], 1)
 }
 
 priv fn starts(panel: Panel) -> Vec<f64> { [node.frame.x for node in panel.items] }

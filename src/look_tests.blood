@@ -7,10 +7,10 @@ priv fn look_after(settings: str, item: str, outcomes: Vec<Outcome>) -> Look nee
     let config = Configuration.decode(std.bytes.of_str(
         "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"c\",\"type\":\"command\"$item,\"command\":{\"script\":\"x\"$settings}}]}}",
     ))?
-    let .Some(command) = config.items[0].command else { fail ConfigError { message: "no command" } }
+    let .Command(command) = config.items[0].settings else { fail ConfigError { message: "no command" } }
     let state = CommandState {}
     for outcome in outcomes { state.finish(command, outcome) }
-    present(config.items[0], "", state)
+    present(config.items[0], .Command(state))
 }
 
 test "a command shows its output on one line, cut to maxLength" {

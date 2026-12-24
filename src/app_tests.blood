@@ -10,7 +10,7 @@ priv fn write_items(items: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 priv fn labels() -> Vec<str> needs { fake.Control } { [node.label.clone() for node in fake.Control.panels()[0].items] }
 
 test "a missing configuration shows the front application and a clock" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         let app = App.new(PATH, "Finder")?
         assert app.config_error == .None
         assert labels() == ["Finder", "divider", "12:00"]
@@ -18,7 +18,7 @@ test "a missing configuration shows the front application and a clock" {
 }
 
 test "an invalid reload keeps the current bar and reports the error" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("{\"id\":\"a\",\"type\":\"text\",\"text\":\"one\"}")?
         let app = App.new(PATH, "")?
         write_items("{\"id\":\"\",\"type\":\"text\",\"text\":\"two\"}")?
@@ -34,7 +34,7 @@ test "an invalid reload keeps the current bar and reports the error" {
 }
 
 test "tick redraws only when a clock changes" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         let app = App.new(PATH, "")?
         let before = fake.Control.renders()
         app.update()
@@ -46,7 +46,7 @@ test "tick redraws only when a clock changes" {
 }
 
 test "removing a display closes its panel" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         let first = Bar.screens()[0].clone()
         let second = Screen { id: 2, ..first.clone() }
         fake.Control.set_screens([first.clone(), second.clone()])
@@ -59,7 +59,7 @@ test "removing a display closes its panel" {
 }
 
 test "a click runs the item's action unless its panel is outdated" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         write_items("""
 {"id":"a","type":"text","text":"x","primaryAction":{"kind":"url","value":"https://a.example"}},
             {"id":"b","type":"text","text":"y","primaryAction":{"kind":"url","value":"file:///etc"}}
@@ -76,7 +76,7 @@ test "a click runs the item's action unless its panel is outdated" {
 }
 
 test "a clock tick does not make a waiting click outdated" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         let app = App.new(PATH, "")?
         let drawn = fake.Control.panels()[0].generation
         fake.Control.set_date("12:01")
@@ -100,7 +100,7 @@ priv const POPUPS: str = """
 priv fn anchors() -> Vec<u64> needs { fake.Control } { [popup.anchor for popup in fake.Control.popups()] }
 
 test "clicking an item toggles its popover, and clicking another moves it" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         write_items(POPUPS)?
         let app = App.new(PATH, "")?
         assert labels() == ["p", "t"]
@@ -121,7 +121,7 @@ test "clicking an item toggles its popover, and clicking another moves it" {
 }
 
 test "a nested popover closes without its parent" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         write_items(POPUPS)?
         let app = App.new(PATH, "")?
         app.click(1, 0, 0, app.generation)
@@ -136,7 +136,7 @@ test "a nested popover closes without its parent" {
 }
 
 test "popovers close when the configuration changes or their display goes" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         write_items(POPUPS)?
         let app = App.new(PATH, "")?
         app.click(1, 0, 0, app.generation)
@@ -154,7 +154,7 @@ test "popovers close when the configuration changes or their display goes" {
 }
 
 test "an open popover shows a failed action and follows the clock" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         write_items("""
 {"id": "p", "type": "popup", "children": [
     {"id": "c", "type": "datetime"},
@@ -184,7 +184,7 @@ priv fn complete(mut app: App, script: str, output: str) needs { Bar, Shell, fak
 }
 
 test "a command runs at once, then again an interval after it ends" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("""
 {"id": "c", "type": "command", "command": {"script": "up"}, "refresh": {"mode": "interval", "seconds": 10}},
 {"id": "off", "type": "group", "enabled": false, "children": [{"id": "d", "type": "command", "command": {"script": "never"}}]}
@@ -210,7 +210,7 @@ test "a command runs at once, then again an interval after it ends" {
 }
 
 test "triggers name an item or its event, and rapid ones run the command once" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("""
 {"id": "a", "type": "command", "command": {"script": "a"}, "refresh": {"mode": "manual", "event": "go"}},
 {"id": "b", "type": "command", "command": {"script": "b"}}
@@ -239,7 +239,7 @@ test "triggers name an item or its event, and rapid ones run the command once" {
 }
 
 test "a reload reruns a command only when the way it runs changes" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("{\"id\":\"c\",\"type\":\"command\",\"command\":{\"script\":\"one\"}}")?
         let app = App.new(PATH, "")?
         complete(mut app, "one", "long output")
@@ -258,7 +258,7 @@ test "a reload reruns a command only when the way it runs changes" {
 }
 
 test "interval and manual items keep their value until refreshed" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("""
 {"id": "every", "type": "datetime", "refresh": {"mode": "interval", "seconds": 60}},
 {"id": "asked", "type": "frontApplication", "text": "In {{name}}", "refresh": {"mode": "manual"}},
@@ -280,7 +280,7 @@ test "interval and manual items keep their value until refreshed" {
 }
 
 test "commands stop for sleep and start again on waking" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("{\"id\":\"c\",\"type\":\"command\",\"command\":{\"script\":\"up\"}}")?
         let app = App.new(PATH, "")?
         app.suspend()
@@ -293,7 +293,7 @@ test "commands stop for sleep and start again on waking" {
 }
 
 test "a command that cannot start shows why" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("{\"id\":\"c\",\"type\":\"command\",\"command\":{\"script\":\"unlaunchable\"}}")?
         let _app = App.new(PATH, "")?
         assert labels() == ["Could not launch command (7)."]
@@ -301,7 +301,7 @@ test "a command that cannot start shows why" {
 }
 
 test "a hidden command leaves no gap, and its tint replaces the style's" {
-    provide { fake.Bar, fake.Shell, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("""
 {"id": "c", "type": "command", "style": {"tint": "#111111"}, "command": {"script": "s", "format": "json"}},
 {"id": "t", "type": "text", "text": "t"}
@@ -314,5 +314,57 @@ test "a hidden command leaves no gap, and its tint replaces the style's" {
         app.run_due()
         complete(mut app, "s", "{\"text\":\"x\",\"hidden\":true}")
         assert labels() == ["t"]
+    }
+}
+
+test "sensors run only for items that show them" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"b\",\"type\":\"battery\"},{\"id\":\"v\",\"type\":\"volume\",\"enabled\":false}")?
+        let app = App.new(PATH, "")?
+        assert fake.SensorControl.watched() == Watched { battery: true }
+        assert app.next_due_ns() == .None
+        assert labels() == ["50 percent, on battery"]
+        fake.SensorControl.set_battery(.Some(Battery { percentage: .Some(49), charging: true, plugged_in: true }))
+        app.sense()
+        assert labels() == ["49 percent, charging"]
+        write_items("{\"id\":\"c\",\"type\":\"cpu\"}")?
+        app.reload()
+        assert fake.SensorControl.watched() == Watched {}
+        assert app.next_due_ns() == .Some(2_000_000_000)
+    }
+}
+
+test "CPU is sampled every two seconds, and starts over after a failure or sleep" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"c\",\"type\":\"cpu\"}")?
+        let app = App.new(PATH, "")?
+        assert labels() == ["CPU usage unavailable"]
+        fake.SensorControl.spend_cpu(30, 70)
+        advance(2 * SECOND)
+        app.run_due()
+        assert labels() == ["CPU usage 30 percent"]
+        fake.SensorControl.spend_cpu(1, 1)
+        app.suspend()
+        assert app.next_due_ns() == .None
+        app.resume()
+        assert labels() == ["CPU usage unavailable"]
+        fake.SensorControl.fail_cpu()
+        advance(2 * SECOND)
+        app.run_due()
+        assert labels() == ["CPU usage unavailable"]
+    }
+}
+
+test "a manual item takes the first reading, then waits for a trigger" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"n\",\"type\":\"network\",\"refresh\":{\"mode\":\"manual\"}},{\"id\":\"live\",\"type\":\"network\"}")?
+        let app = App.new(PATH, "")?
+        fake.SensorControl.set_network(.Some(.Wifi))
+        app.sense()
+        fake.SensorControl.set_network(.Some(.Offline))
+        app.sense()
+        assert labels() == ["Wi-Fi", "Offline"]
+        app.trigger("n")
+        assert labels() == ["Offline", "Offline"]
     }
 }

@@ -29,7 +29,26 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
         .FrontApplication => ["value", "id", "symbol", "name"]
         .Command => ["value", "id", "symbol", "status", "error"]
+        .Battery => ["value", "id", "symbol", "percentage", "charging", "pluggedIn", "available", "status"]
+        .Volume => ["value", "id", "symbol", "percentage", "muted", "available", "status"]
+        .Network => ["value", "id", "symbol", "status", "connected"]
+        .Cpu => ["value", "id", "symbol", "percentage", "available"]
         _ => ["value", "id", "symbol"]
+    }
+}
+
+/// The values a field can have, in alphabetical order, or none when it can have any.
+priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
+    match name {
+        "status" => match kind {
+            .Command => ["failure", "running", "success"]
+            .Battery => ["charging", "noBattery", "onBattery", "pluggedIn"]
+            .Volume => ["available", "fixed", "muted", "unavailable"]
+            .Network => ["cellular", "ethernet", "offline", "other", "wifi"]
+            _ => []
+        }
+        "available" | "charging" | "pluggedIn" | "muted" | "connected" => ["false", "true"]
+        _ => []
     }
 }
 
@@ -74,7 +93,7 @@ pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails 
         let expected: Option<str> = .None
         if equals < expression.len() {
             let value = expression[equals + 1..expression.len()].trim()
-            check_expected(name, value, path)?
+            check_expected(kind, name, value, path)?
             expected = .Some(value)
         }
         if open.len() == MAX_DEPTH { fail invalid(path, "Text sections may nest at most eight levels.") }
@@ -95,10 +114,11 @@ priv fn check_name(names: Vec<str>, name: str, path: str) fails { ConfigError } 
     if !names.contains(name) { fail invalid(path, "Unknown text template value '$name'.") }
 }
 
-priv fn check_expected(name: str, value: str, path: str) fails { ConfigError } {
+priv fn check_expected(kind: ItemType, name: str, value: str, path: str) fails { ConfigError } {
     if value.is_empty() { fail invalid(path, "An equality condition needs a value.") }
-    if name == "status" && value != "failure" && value != "running" && value != "success" {
-        fail invalid(path, "Unknown value '$value' for 'status'. Expected one of: failure, running, success.")
+    let allowed = allowed_values(kind, name)
+    if !allowed.is_empty() && !allowed.contains(value) {
+        fail invalid(path, "Unknown value '$value' for '$name'. Expected one of: ${std.text.join(allowed, ", ")}.")
     }
 }
 

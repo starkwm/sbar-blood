@@ -135,3 +135,48 @@ pub layer Shell: sbar.Shell, ShellControl {
         }
     }
 }
+
+/// Sensors that read what a test sets.
+pub service SensorControl {
+    fn set_battery(battery: Option<sbar.Battery>)
+    fn set_volume(volume: sbar.Volume)
+    fn set_network(connection: Option<sbar.Connection>)
+    /// Adds to the CPU counters.
+    fn spend_cpu(busy: u32, idle: u32)
+    fn fail_cpu()
+    fn watched() -> sbar.Watched
+}
+
+priv struct SensorState {
+    battery: Option<sbar.Battery> = .Some(sbar.Battery { percentage: .Some(50), charging: false, plugged_in: false })
+    volume: sbar.Volume = sbar.Volume { percentage: .Some(50), muted: false, available: true }
+    network: Option<sbar.Connection> = .None
+    // Close enough to the end that tests cross it.
+    cpu: Option<sbar.CpuTicks> = .Some(sbar.CpuTicks { busy: 4_294_967_290, idle: 0 })
+    watched: sbar.Watched = sbar.Watched {}
+}
+
+pub layer Sensors: sbar.Sensors, SensorControl {
+    let state: std.sync.Shared<std.sync.Mutex<SensorState>> = std.sync.Shared.new_mutex<SensorState>(SensorState {})
+
+    fn open() -> Option<i32> { .Some(92) }
+    fn watch(readings: sbar.Watched) { state.with_mutex { mut s => s.watched = readings } }
+    fn changed() -> bool { false }
+    fn battery() -> Option<sbar.Battery> { state.with_mutex { mut s => s.battery } }
+    fn volume() -> sbar.Volume { state.with_mutex { mut s => s.volume } }
+    fn network() -> Option<sbar.Connection> { state.with_mutex { mut s => s.network } }
+    fn cpu() -> Option<sbar.CpuTicks> { state.with_mutex { mut s => s.cpu } }
+    fn close() { state.with_mutex { mut s => s.watched = sbar.Watched {} } }
+
+    fn set_battery(battery: Option<sbar.Battery>) { state.with_mutex { mut s => s.battery = battery } }
+    fn set_volume(volume: sbar.Volume) { state.with_mutex { mut s => s.volume = volume } }
+    fn set_network(connection: Option<sbar.Connection>) { state.with_mutex { mut s => s.network = connection } }
+    fn spend_cpu(busy: u32, idle: u32) {
+        state.with_mutex { mut s =>
+            let before = s.cpu ?? sbar.CpuTicks { busy: 0, idle: 0 }
+            s.cpu = .Some(sbar.CpuTicks { busy: before.busy.wrapping_add(busy), idle: before.idle.wrapping_add(idle) })
+        }
+    }
+    fn fail_cpu() { state.with_mutex { mut s => s.cpu = .None } }
+    fn watched() -> sbar.Watched { state.with_mutex { mut s => s.watched } }
+}

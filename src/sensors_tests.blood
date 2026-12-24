@@ -1,0 +1,44 @@
+namespace sbar
+
+test "CPU history needs two readings close together, and survives counters wrapping" {
+    let second: u64 = 1_000_000_000
+    let history = CpuHistory {}
+    history.record(.Some(CpuTicks { busy: 4_294_967_295, idle: 10 }), 0)
+    assert history.samples.is_empty()
+    history.record(.Some(CpuTicks { busy: 24, idle: 85 }), 2 * second)
+    assert history.samples == [25.0]
+    // Nothing counted, a long gap and a failed read each start over.
+    history.record(.Some(CpuTicks { busy: 24, idle: 85 }), 4 * second)
+    assert history.samples.is_empty()
+    history.record(.Some(CpuTicks { busy: 74, idle: 135 }), 6 * second)
+    assert history.samples == [50.0]
+    history.record(.Some(CpuTicks { busy: 174, idle: 135 }), 17 * second)
+    assert history.samples.is_empty()
+    history.record(.None, 18 * second)
+    history.record(.Some(CpuTicks { busy: 274, idle: 135 }), 19 * second)
+    assert history.samples.is_empty()
+}
+
+test "CPU history keeps the last thirty samples" {
+    let history = CpuHistory {}
+    let busy: u32 = 0
+    for i in 0u32..40 {
+        busy += i
+        history.record(.Some(CpuTicks { busy, idle: i * 100 - busy }), 0)
+    }
+    assert history.samples.len() == 30
+    assert history.samples[29] == 39.0
+}
+
+test "this Mac's sensors can be read" {
+    provide { SensorKit, Sensors.Live } {
+        assert Sensors.open().is_some()
+        defer Sensors.close()
+        Sensors.watch(Watched { battery: true, volume: true, network: true })
+        assert Sensors.cpu().is_some()
+        if Sensors.battery() is .Some(battery) && battery.percentage is .Some(n) { assert n >= 0 && n <= 100 }
+        if Sensors.volume().percentage is .Some(n) { assert n >= 0 && n <= 100 }
+        Sensors.watch(Watched {})
+        assert Sensors.network() == .None
+    }
+}

@@ -13,7 +13,7 @@ pub struct DaemonError { pub message: str }
 
 /// Runs the bar until `stop`, SIGINT or SIGTERM.
 pub fn run_daemon(path: str) needs {
-    Bar, Shell, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
+    Bar, Shell, Sensors, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
     std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock,
 } fails { DaemonError } {
     // Taking the socket first means a second bar exits before it draws anything.
@@ -29,6 +29,8 @@ pub fn run_daemon(path: str) needs {
     defer Bar.stop()
     let .Some(shell_fd) = Shell.open() else { fail DaemonError { message: "Could not watch commands." } }
     defer Shell.close()
+    let .Some(sensors_fd) = Sensors.open() else { fail DaemonError { message: "Could not watch system changes." } }
+    defer Sensors.close()
     let l = try { macos.loop.MainLoop.open()? } catch { e => fail loop_error(e) }
     defer macos.loop.MainLoop.close(move l)
     let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
@@ -44,6 +46,7 @@ pub fn run_daemon(path: str) needs {
     try {
         macos.loop.MainLoop.watch(l, bar_fd)?
         macos.loop.MainLoop.watch(l, shell_fd)?
+        macos.loop.MainLoop.watch(l, sensors_fd)?
         macos.loop.MainLoop.watch(l, watch_fd)?
         if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) { macos.loop.MainLoop.watch(l, fd)? }
         if std.sys.Signals.poll_fd(signals) is .Some(fd) { macos.loop.MainLoop.watch(l, fd.raw_fd())? }
@@ -75,6 +78,7 @@ pub fn run_daemon(path: str) needs {
             }
         }
         while Shell.next() is .Some(finished) { app.finish(finished) }
+        if Sensors.changed() { app.sense() }
         match app.next_due_ns() {
             .Some(delay) => macos.loop.MainLoop.after(l, DUE, delay)
             .None => macos.loop.MainLoop.cancel(l, DUE)
@@ -110,7 +114,7 @@ pub fn run_daemon(path: str) needs {
 
 /// Answers waiting requests. Returns false once a `stop` reply has been sent.
 priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
-    Bar, Shell, ipc.service.ControlSocket, std.sys.Fs, std.sys.Clock,
+    Bar, Shell, Sensors, ipc.service.ControlSocket, std.sys.Fs, std.sys.Clock,
 } fails { DaemonError } {
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(0))? } catch {
         e => fail DaemonError { message: e.message() }

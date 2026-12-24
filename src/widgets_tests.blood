@@ -1,0 +1,115 @@
+namespace sbar
+
+/// The look of an item of type `kind`, with `extra` after its type.
+priv fn look(kind: str, extra: str, reading: Reading) -> Look needs { Bar } fails { ConfigError } {
+    let config = Configuration.decode(std.bytes.of_str(
+        "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"i\",\"type\":\"$kind\"$extra}]}}",
+    ))?
+    present(config.items[0], reading)
+}
+
+priv fn name_of(look: Look) -> str { if look.symbol is .Some(symbol) { symbol.name.clone() } else { "" } }
+
+priv fn battery(percentage: Option<i64>, charging: bool = false, plugged_in: bool = false) -> Reading {
+    .Battery(Battery { percentage, charging, plugged_in })
+}
+
+priv fn volume(percentage: Option<i64>, muted: bool = false, available: bool = true) -> Reading {
+    .Volume(Volume { percentage, muted, available })
+}
+
+test "a battery's symbol, color and label follow its level and power" {
+    provide { fake.Bar } {
+        let on_battery = look("battery", "", battery(.Some(62)))?
+        assert on_battery.text == "62%"
+        assert on_battery.label == "62 percent, on battery"
+        assert name_of(on_battery) == "battery.50percent"
+        assert name_of(look("battery", "", battery(.Some(63)))?) == "battery.75percent"
+        assert name_of(look("battery", "", battery(.Some(62), true, true))?) == "battery.100percent.bolt"
+        assert name_of(look("battery", "", battery(.Some(62), false, true))?) == "powerplug"
+        let desktop = look("battery", "", battery(.None, false, true))?
+        assert desktop.text == "AC power"
+        assert name_of(desktop) == "powerplug"
+
+        let styled = ",\"battery\":{\"lowThreshold\":30,\"tints\":{\"low\":\"#ff0000\",\"charging\":\"#00ff00\"},\"symbols\":{\"levels\":[\"0\",\"1\",\"2\",\"3\",\"4\"],\"chargingLevels\":[\"c0\",\"c1\",\"c2\",\"c3\",\"c4\"],\"charging\":\"unused\"}}"
+        let low = look("battery", styled, battery(.Some(30)))?
+        assert low.tint == .Some("#ff0000")
+        assert name_of(low) == "1"
+        assert look("battery", styled, battery(.Some(31)))?.tint == .None
+        let charging = look("battery", styled, battery(.Some(100), true, true))?
+        assert charging.tint == .Some("#00ff00")
+        assert name_of(charging) == "c4"
+    }
+}
+
+test "volume shows no output before muted, and muted before its level" {
+    provide { fake.Bar } {
+        let steps: Vec<(i64, str)> = [(0, "speaker.fill"), (1, "speaker.wave.1.fill"), (33, "speaker.wave.1.fill"), (34, "speaker.wave.2.fill"), (66, "speaker.wave.2.fill"), (67, "speaker.wave.3.fill")]
+        for (level, symbol) in steps {
+            let shown = look("volume", "", volume(.Some(level)))?
+            assert shown.text == "Volume $level%"
+            assert name_of(shown) == symbol
+        }
+        let settings = ",\"volume\":{\"symbols\":{\"font\":\"F\",\"muted\":{\"glyph\":\"m\"}},\"tints\":{\"muted\":\"#111111\",\"fixed\":\"#222222\",\"unavailable\":\"#333333\"}}"
+        let muted = look("volume", settings, volume(.Some(20), true))?
+        assert muted.text == "Muted"
+        assert muted.symbol == .Some(Symbol { name: "m", font: "F" })
+        assert muted.tint == .Some("#111111")
+        let fixed = look("volume", settings, volume(.None))?
+        assert fixed.text == "Fixed volume"
+        assert fixed.tint == .Some("#222222")
+        let missing = look("volume", settings, volume(.None, true, false))?
+        assert missing.text == "No output"
+        assert missing.tint == .Some("#333333")
+    }
+}
+
+test "network shows the active connection, or only the chosen kind" {
+    provide { fake.Bar } {
+        assert look("network", "", .Network(.Wifi))?.text == "Wi-Fi"
+        assert look("network", "", .Network(.Ethernet))?.text == "Connected"
+        assert name_of(look("network", "", .Network(.Offline))?) == "network.slash"
+        // Until macOS reports a connection there is nothing to describe.
+        assert look("network", "", .None)?.text == "—"
+
+        let wifi = ",\"network\":{\"interface\":\"wifi\",\"hideWhenDisconnected\":true,\"tints\":{\"offline\":\"#111111\"}}"
+        assert look("network", wifi, .Network(.Wifi))?.text == "Wi-Fi connected"
+        let other = look("network", wifi, .Network(.Ethernet))?
+        assert other.text == "Wi-Fi disconnected"
+        assert name_of(other) == "wifi.slash"
+        assert other.tint == .Some("#111111")
+        assert other.hidden
+    }
+}
+
+test "CPU use is averaged and rounded before its thresholds apply" {
+    provide { fake.Bar } {
+        let settings = ",\"cpu\":{\"smoothingSamples\":2,\"symbols\":{\"low\":\"l\",\"medium\":\"m\",\"high\":\"h\"},\"tints\":{\"high\":\"#111111\"}}"
+        assert look("cpu", "", .Cpu([10.0, 40.0]))?.text == "CPU 40%"
+        let medium = look("cpu", settings, .Cpu([0.0, 59.0, 60.0]))?
+        assert medium.text == "CPU 60%"
+        assert name_of(medium) == "m"
+        let high = look("cpu", settings, .Cpu([84.5]))?
+        assert high.label == "CPU usage 85 percent"
+        assert high.tint == .Some("#111111")
+        let unavailable = look("cpu", settings, .None)?
+        assert unavailable.text == "CPU —"
+        assert name_of(unavailable) == "questionmark"
+    }
+}
+
+test "templates see each provider's fields, and keep its spoken label" {
+    provide { fake.Bar } {
+        let text = ",\"text\":\"{{#status=onBattery}}{{percentage}} left{{/status}}{{#pluggedIn}}plugged{{/pluggedIn}}\""
+        let shown = look("battery", text, battery(.Some(40)))?
+        assert shown.text == "40 left"
+        assert shown.label == "40 percent, on battery"
+        assert look("battery", text, battery(.Some(40), false, true))?.text == "plugged"
+        assert look("volume", ",\"text\":\"{{^muted}}{{percentage}}{{/muted}}{{status}}\"", volume(.Some(0)))?.text == "0available"
+        assert look("network", ",\"text\":\"{{#connected}}{{status}}{{/connected}}\"", .Network(.Cellular))?.text == "cellular"
+        assert look("cpu", ",\"text\":\"{{#available}}{{percentage}}{{/available}}{{^available}}?{{/available}}\"", .None)?.text == "?"
+        assert (try look("cpu", ",\"text\":\"{{status}}\"", .None)) is .Err(_)
+        assert (try look("battery", ",\"text\":\"{{#status=muted}}x{{/status}}\"", .None)) is .Err(_)
+        assert (try look("volume", ",\"text\":\"{{#muted=yes}}x{{/muted}}\"", .None)) is .Err(_)
+    }
+}

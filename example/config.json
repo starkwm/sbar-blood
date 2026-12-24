@@ -17,6 +17,17 @@
         "style": { "background": "#313244", "hoverBackground": "#45475A" },
         "primaryAction": { "kind": "application", "value": "com.apple.Terminal" }
       },
+      {
+        "id": "status",
+        "type": "group",
+        "itemSpacing": 0,
+        "children": [
+          { "id": "cpu", "type": "cpu", "cpu": { "smoothingSamples": 3 } },
+          { "id": "network", "type": "network", "text": "" },
+          { "id": "volume", "type": "volume", "text": "" },
+          { "id": "battery", "type": "battery" }
+        ]
+      },
       { "id": "app", "type": "frontApplication", "style": { "fontWeight": "semibold" } }
     ],
     "center": [

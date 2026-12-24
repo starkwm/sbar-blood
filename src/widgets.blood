@@ -1,0 +1,155 @@
+/// How battery, volume, network and CPU readings look, with sbar's default symbols and wording.
+namespace sbar
+
+/// The item's own symbol, else the one configured for its state, else `standard`.
+priv fn pick(item: Item, shown: bool, configured: Option<Symbol>, standard: str) -> Option<Symbol> {
+    if !shown { return .None }
+    if item.symbol.is_some() { return item.symbol.clone() }
+    if configured.is_some() { return configured.clone() }
+    .Some(Symbol { name: standard.clone() })
+}
+
+priv fn symbol_at(levels: Vec<Symbol>, step: u64) -> Option<Symbol> {
+    if step < levels.len() { .Some(levels[step].clone()) } else { .None }
+}
+
+priv fn flag(name: str, value: bool) -> Field { Field { name: name.clone(), value: if value { "true" } else { "false" } } }
+
+priv fn percentage_field(percentage: Option<i64>) -> Field {
+    Field { name: "percentage", value: if percentage is .Some(n) { "$n" } else { "" } }
+}
+
+fn present_battery(item: Item, settings: BatterySettings, battery: Battery, mut fields: Vec<Field>) -> Look {
+    let level = battery.percentage ?? 100
+    let step = std.f64.round(level.to_f64() / 25.0).to_u64()
+    let status = if battery.percentage.is_none() { "noBattery" }
+        else if battery.charging { "charging" }
+        else if battery.plugged_in { "pluggedIn" }
+        else { "onBattery" }
+    fields.push(percentage_field(battery.percentage))
+    fields.push(flag("charging", battery.charging))
+    fields.push(flag("pluggedIn", battery.plugged_in))
+    fields.push(flag("available", battery.percentage.is_some()))
+    fields.push(Field { name: "status", value: status })
+
+    let look = if battery.charging {
+        let level_symbol = symbol_at(settings.charging_levels, step)
+        let configured = if level_symbol.is_some() { level_symbol } else { settings.charging.symbol.clone() }
+        Look {
+            symbol: pick(item, settings.show_symbol, configured, "battery.100percent.bolt")
+            tint: settings.charging.tint.clone()
+        }
+    } else if battery.plugged_in {
+        Look {
+            symbol: pick(item, settings.show_symbol, settings.plugged_in.symbol, "powerplug")
+            tint: settings.plugged_in.tint.clone()
+        }
+    } else {
+        Look {
+            symbol: pick(item, settings.show_symbol, symbol_at(settings.levels, step), "battery.${step * 25}percent")
+            tint: if level <= settings.low_threshold { settings.low_tint.clone() } else { .None }
+        }
+    }
+    let power = if battery.charging { "charging" } else if battery.plugged_in { "plugged in" } else { "on battery" }
+    look.text = if battery.percentage is .Some(n) { "$n%" } else { "AC power" }
+    look.label = if battery.percentage is .Some(n) { "$n percent, $power" } else { "AC power" }
+    look
+}
+
+fn present_volume(item: Item, settings: VolumeSettings, volume: Volume, mut fields: Vec<Field>) -> Look {
+    let status = if !volume.available { "unavailable" }
+        else if volume.muted { "muted" }
+        else if volume.percentage.is_none() { "fixed" }
+        else { "available" }
+    fields.push(percentage_field(volume.percentage))
+    fields.push(flag("muted", volume.muted))
+    fields.push(flag("available", volume.available))
+    fields.push(Field { name: "status", value: status.clone() })
+
+    let (text, appearance, standard): (str, Appearance, str) = match status {
+        "unavailable" => ("No output", settings.unavailable.clone(), "speaker.slash")
+        "muted" => ("Muted", settings.muted.clone(), "speaker.slash.fill")
+        "fixed" => ("Fixed volume", settings.fixed.clone(), "speaker.wave.3.fill")
+        _ => {
+            let level = volume.percentage ?? 0
+            let step: u64 = if level == 0 { 0 } else if level <= 33 { 1 } else if level <= 66 { 2 } else { 3 }
+            let standard = if step == 0 { "speaker.fill" } else { "speaker.wave.$step.fill" }
+            ("Volume $level%", Appearance { symbol: symbol_at(settings.levels, step) }, standard)
+        }
+    }
+    Look {
+        text: text.clone()
+        label: text.clone()
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+    }
+}
+
+fn present_network(item: Item, settings: NetworkSettings, connection: Connection, mut fields: Vec<Field>) -> Look {
+    let shown = if settings.interface is .Some(wanted) && wanted != connection { Connection.Offline } else { connection }
+    let offline = shown == .Offline
+    let (status, appearance, standard): (str, Appearance, str) = match shown {
+        .Wifi => ("wifi", settings.wifi.clone(), "wifi")
+        .Ethernet => ("ethernet", settings.ethernet.clone(), "cable.connector")
+        .Cellular => ("cellular", settings.cellular.clone(), "antenna.radiowaves.left.and.right")
+        .Other => ("other", settings.other.clone(), "network")
+        .Offline => ("offline", settings.offline.clone(), if settings.interface == .Some(Connection.Wifi) { "wifi.slash" } else { "network.slash" })
+    }
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(flag("connected", !offline))
+
+    let text = if settings.interface is .Some(wanted) {
+        let name = match wanted {
+            .Wifi => "Wi-Fi"
+            .Ethernet => "Ethernet"
+            .Cellular => "Cellular"
+            _ => "Other"
+        }
+        "$name ${if offline { "disconnected" } else { "connected" }}"
+    } else {
+        match shown {
+            .Wifi => "Wi-Fi"
+            .Offline => "Offline"
+            _ => "Connected"
+        }
+    }
+    Look {
+        text: text.clone()
+        label: text.clone()
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: offline && settings.hide_when_disconnected
+    }
+}
+
+fn present_cpu(item: Item, settings: CpuSettings, samples: Vec<f64>, mut fields: Vec<Field>) -> Look {
+    let used = average(samples, settings.smoothing_samples)
+    fields.push(percentage_field(used))
+    fields.push(flag("available", used.is_some()))
+    let .Some(percentage) = used else {
+        return Look {
+            text: "CPU —"
+            label: "CPU usage unavailable"
+            symbol: pick(item, settings.show_symbol, settings.unavailable.symbol, "questionmark")
+            tint: settings.unavailable.tint.clone()
+        }
+    }
+    let appearance = if percentage >= settings.high_threshold { settings.high.clone() }
+        else if percentage >= settings.warning_threshold { settings.medium.clone() }
+        else { settings.low.clone() }
+    Look {
+        text: "CPU $percentage%"
+        label: "CPU usage $percentage percent"
+        symbol: pick(item, settings.show_symbol, appearance.symbol, "cpu")
+        tint: appearance.tint.clone()
+    }
+}
+
+/// The rounded mean of the last `count` samples.
+priv fn average(samples: Vec<f64>, count: u64) -> Option<i64> {
+    if samples.is_empty() { return .None }
+    let used = if samples.len() < count { samples.len() } else { count }
+    let total: f64 = 0.0
+    for i in samples.len() - used..samples.len() { total += samples[i] }
+    .Some(std.f64.round(total / used.to_f64()).to_i64())
+}

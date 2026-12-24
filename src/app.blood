@@ -11,6 +11,12 @@ pub struct App {
     looks: Vec<Look> = []
     commands: Vec<CommandRun> = []
     snapshots: Vec<Snapshot> = []
+    battery: Option<Battery> = .None
+    volume: Option<Volume> = .None
+    network: Option<Connection> = .None
+    cpu: CpuHistory = CpuHistory {}
+    /// When to sample the CPU next, while an item shows it.
+    cpu_due: Option<u64> = .None
     last_job: u32 = 0
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
@@ -30,19 +36,19 @@ pub struct CommandRun {
     pub due: Option<u64> = .None
 }
 
-/// The value an active item with an `interval` or `manual` refresh shows until its next one.
+/// What an active item with an `interval` or `manual` refresh shows until its next one.
 @derive(Eq)
 pub struct Snapshot {
     pub id: str
-    pub at_ms: i64
-    pub front_application: str
+    pub reading: Reading
     pub due: Option<u64>
 }
 
 /// How long a triggered command waits for further triggers.
 priv const TRIGGER_DELAY_NS: u64 = 50_000_000
+priv const CPU_INTERVAL_NS: u64 = 2_000_000_000
 
-pub fn App.new(path: str, front_application: str) -> App needs { Bar, Shell, std.sys.Clock, std.sys.Fs } fails { ConfigError } {
+pub fn App.new(path: str, front_application: str) -> App needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } fails { ConfigError } {
     let config = Configuration.decode(std.bytes.of_str(DEFAULT_CONFIG))?
     let app = App { path: path.clone(), config, front_application: front_application.clone() }
     app.reload()
@@ -51,7 +57,7 @@ pub fn App.new(path: str, front_application: str) -> App needs { Bar, Shell, std
 
 /// Reads the configuration again. An invalid one leaves the current bar as it is; a missing one
 /// selects the default.
-pub fn App.reload(mut app: App) needs { Bar, Shell, std.sys.Clock, std.sys.Fs } {
+pub fn App.reload(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } {
     let loaded = try load_config(app.path, true)
     match move loaded {
         .Ok(config) => {
@@ -152,49 +158,104 @@ priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar } {
             looks.push(Look {})
             continue
         }
-        let state = CommandState {}
-        for run in app.commands {
-            if run.id == item.id { state = run.state.clone() }
-        }
-        looks.push(present(item, app.value_of(item), state))
+        looks.push(present(item, app.reading_of(item)))
     }
     looks
 }
 
-/// The value of an item that is not a command.
-priv fn App.value_of(app: App, item: Item) -> str needs { Bar } {
-    let at_ms: Option<i64> = .None
-    let front = app.front_application.clone()
+/// What the item shows now, with any time already formatted.
+priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar } {
+    let reading = app.live(item)
     for snapshot in app.snapshots {
-        if snapshot.id != item.id { continue }
-        at_ms = .Some(snapshot.at_ms)
-        // One taken before any application was known holds nothing yet.
-        if !snapshot.front_application.is_empty() { front = snapshot.front_application.clone() }
+        // One taken before there was anything to read is still empty.
+        if snapshot.id == item.id && snapshot.reading != .None { reading = snapshot.reading.clone() }
     }
+    if item.kind != .Datetime { return reading }
+    .Text(Bar.format_date(DateFormat {
+        format: item.format.clone()
+        date_style: item.date_style.clone()
+        time_style: item.time_style.clone()
+        time_zone: item.time_zone.clone()
+        at_ms: if reading is .Time(at) { .Some(at) } else { .None }
+    }))
+}
+
+/// The item's latest reading, whatever its refresh policy. A live clock has none, meaning now.
+priv fn App.live(app: App, item: Item) -> Reading {
     match item.kind {
-        .Datetime => Bar.format_date(DateFormat {
-            format: item.format.clone()
-            date_style: item.date_style.clone()
-            time_style: item.time_style.clone()
-            time_zone: item.time_zone.clone()
-            at_ms
-        })
-        .FrontApplication => front
-        .Popup => item.id.clone()
-        _ => ""
+        .FrontApplication => if app.front_application.is_empty() { .None } else { .Text(app.front_application.clone()) }
+        .Popup => .Text(item.id.clone())
+        .Command => {
+            for run in app.commands {
+                if run.id == item.id { return .Command(run.state.clone()) }
+            }
+            .None
+        }
+        .Battery => if app.battery is .Some(battery) { .Battery(battery) } else { .None }
+        .Volume => if app.volume is .Some(volume) { .Volume(volume) } else { .None }
+        .Network => if app.network is .Some(connection) { .Network(connection) } else { .None }
+        .Cpu => if app.cpu.samples.is_empty() { .None } else { .Cpu(app.cpu.samples.clone()) }
+        _ => .None
     }
 }
 
 pub fn App.set_front_application(mut app: App, name: str) needs { Bar } {
     app.front_application = name.clone()
-    for snapshot in mut app.snapshots {
-        if snapshot.front_application.is_empty() { snapshot.front_application = name.clone() }
-    }
+    app.fill_snapshots()
     app.update()
 }
 
+/// Completes snapshots that were taken before there was anything to read.
+priv fn App.fill_snapshots(mut app: App) {
+    for at in 0..app.snapshots.len() {
+        if app.snapshots[at].reading != .None { continue }
+        let id = app.snapshots[at].id.clone()
+        if app.item_named(id) is .Some(item) { app.snapshots[at].reading = app.live(item) }
+    }
+}
+
+/// Shows readings that have changed.
+pub fn App.sense(mut app: App) needs { Bar, Sensors } {
+    app.read_sensors()
+    app.fill_snapshots()
+    app.update()
+}
+
+priv fn App.shows(app: App, kind: ItemType) -> bool {
+    for index in 0..app.config.items.len() {
+        if app.config.items[index].kind == kind && app.config.is_active(index) { return true }
+    }
+    false
+}
+
+priv fn App.read_sensors(mut app: App) needs { Sensors } {
+    app.battery = if app.shows(.Battery) { Sensors.battery() } else { .None }
+    app.volume = if app.shows(.Volume) { .Some(Sensors.volume()) } else { .None }
+    app.network = if app.shows(.Network) { Sensors.network() } else { .None }
+}
+
+priv fn App.sample_cpu(mut app: App) needs { Sensors, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    app.cpu.record(Sensors.cpu(), now)
+    app.cpu_due = .Some(now + CPU_INTERVAL_NS)
+    app.fill_snapshots()
+}
+
+/// Watches what the items show, and nothing else.
+priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
+    Sensors.watch(Watched { battery: app.shows(.Battery), volume: app.shows(.Volume), network: app.shows(.Network) })
+    app.read_sensors()
+    if !app.shows(.Cpu) {
+        app.cpu = CpuHistory {}
+        app.cpu_due = .None
+    } else if app.cpu_due.is_none() {
+        app.sample_cpu()
+    }
+}
+
 /// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
-priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, std.sys.Clock } {
+priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, Sensors, std.sys.Clock } {
+    app.start_sensors()
     let commands: Vec<CommandRun> = []
     let snapshots: Vec<Snapshot> = []
     let starting: Vec<u64> = []
@@ -240,23 +301,25 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, st
 }
 
 priv fn same_script(a: Item, b: Item) -> bool {
-    let .Some(first) = a.command else { return b.command.is_none() }
-    let .Some(second) = b.command else { return false }
+    let .Command(first) = a.settings else { return true }
+    let .Command(second) = b.settings else { return false }
     first.runs_like(second)
 }
 
 /// Whether the item keeps its value between refreshes. In `event` mode it follows every change,
 /// as it does without a refresh policy.
 priv fn holds_value(item: Item) -> bool {
-    if item.kind != .Datetime && item.kind != .FrontApplication { return false }
+    match item.kind {
+        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu => {}
+        _ => return false
+    }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
 }
 
 priv fn App.capture(app: App, item: Item) -> Snapshot needs { std.sys.Clock } {
     Snapshot {
         id: item.id.clone()
-        at_ms: std.sys.Clock.wall().ns / 1_000_000
-        front_application: app.front_application.clone()
+        reading: if item.kind == .Datetime { .Time(std.sys.Clock.wall().ns / 1_000_000) } else { app.live(item) }
         due: next_refresh(item)
     }
 }
@@ -279,7 +342,7 @@ priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
     if app.commands[at].job != 0 { Shell.cancel(app.commands[at].job) }
     let id = app.commands[at].id.clone()
     let .Some(item) = app.item_named(id) else { return }
-    let .Some(command) = item.command else { return }
+    let .Command(command) = item.settings else { return }
     app.last_job = if app.last_job == std.u32.MAX { 1 } else { app.last_job + 1 }
     app.commands[at].due = .None
     app.commands[at].state.status = .Running
@@ -302,7 +365,7 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
         app.commands[at].job = 0
         let id = app.commands[at].id.clone()
         let .Some(item) = app.item_named(id) else { return }
-        let .Some(command) = item.command else { return }
+        let .Command(command) = item.settings else { return }
         app.commands[at].state.finish(command, finished.outcome)
         app.commands[at].due = next_refresh(item)
         app.update()
@@ -312,7 +375,7 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
 
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
-    let next: Option<u64> = .None
+    let next = app.cpu_due
     for run in app.commands { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
     let .Some(due) = next else { return .None }
@@ -327,8 +390,9 @@ priv fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 /// Refreshes every item whose time has come.
-pub fn App.run_due(mut app: App) needs { Bar, Shell, std.sys.Clock } {
+pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
     let now = std.sys.Clock.now()
+    if app.cpu_due is .Some(due) && due <= now { app.sample_cpu() }
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
     }
@@ -363,17 +427,19 @@ priv fn App.answers(app: App, id: str, event: str) -> bool {
     if item.refresh is .Some(refresh) { refresh.event == .Some(event.clone()) } else { false }
 }
 
-/// Stops commands while the Mac sleeps.
+/// Stops commands and CPU sampling while the Mac sleeps.
 pub fn App.suspend(mut app: App) needs { Shell } {
     for run in app.commands {
         if run.job != 0 { Shell.cancel(run.job) }
     }
     app.commands.clear()
     app.snapshots.clear()
+    app.cpu = CpuHistory {}
+    app.cpu_due = .None
 }
 
 /// Starts every command and snapshot afresh.
-pub fn App.resume(mut app: App) needs { Bar, Shell, std.sys.Clock } {
+pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.suspend()
     app.start_items(app.config.clone())
     app.update()
@@ -396,7 +462,7 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
 }
 
 /// Answers every command except `stop`, which the caller handles.
-pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.message.ControlResponse needs { Bar, Shell, std.sys.Clock, std.sys.Fs } {
+pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.message.ControlResponse needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } {
     match request.command {
         "reload" => {
             app.reload()

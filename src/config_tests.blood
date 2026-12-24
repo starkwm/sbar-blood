@@ -55,7 +55,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
     provide { fake.Bar } {
         let suffix = "is not supported by sbar-blood yet."
         assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"battery\"}") == "items.left[0].type: The item type 'battery' $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"memory\"}") == "items.left[0].type: The item type 'memory' $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"plugin\":{}}") == "items.left[0].plugin: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
@@ -86,7 +86,7 @@ test "decode reads command and refresh settings" {
     "refresh": {"mode": "interval", "seconds": 1.5, "event": "go"}}]}}
 """))?
         assert config.items[0].refresh == .Some(Refresh { mode: .Interval, interval_ns: 1_500_000_000, event: .Some("go") })
-        assert config.items[0].command == .Some(ShellCommand {
+        assert config.items[0].settings == .Command(ShellCommand {
             script: "x"
             timeout_ms: 500
             merge_stderr: false
@@ -117,5 +117,25 @@ test "decode checks command and refresh settings" {
         assert command_error("\"showValue\":true").contains("was removed")
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"refresh\":{\"mode\":\"interval\"}}")
             == "items.left[0].refresh.seconds: An interval needs a duration."
+    }
+}
+
+test "decode checks battery, volume, network and CPU settings" {
+    provide { fake.Bar } {
+        assert item_error("{\"id\":\"a\",\"type\":\"battery\",\"battery\":{\"symbols\":{\"levels\":[\"x\"]}}}")
+            == "items.left[0].battery.symbols.levels: Provide five symbols for 0, 25, 50, 75, and 100 percent."
+        assert item_error("{\"id\":\"a\",\"type\":\"battery\",\"battery\":{\"lowThreshold\":101}}")
+            == "items.left[0].battery.lowThreshold: Must be between 0 and 100."
+        assert item_error("{\"id\":\"a\",\"type\":\"volume\",\"volume\":{\"showPercentage\":true}}").contains("was removed")
+        assert item_error("{\"id\":\"a\",\"type\":\"volume\",\"battery\":{}}")
+            == "items.left[0]: Widget settings must match the item type."
+        assert item_error("{\"id\":\"a\",\"type\":\"network\",\"network\":{\"interface\":\"offline\"}}")
+            == "items.left[0].network.interface: Select a connected interface type."
+        assert item_error("{\"id\":\"a\",\"type\":\"network\",\"network\":{\"symbols\":{\"wired\":\"x\"}}}")
+            == "items.left[0].network.symbols.wired: Unknown network symbol key."
+        assert item_error("{\"id\":\"a\",\"type\":\"network\",\"network\":{\"tints\":{\"wired\":\"#111111\"}}}")
+            == "items.left[0].network.tints.wired: Unknown network connection type."
+        assert item_error("{\"id\":\"a\",\"type\":\"cpu\",\"cpu\":{\"warningThreshold\":85}}").contains("below highThreshold")
+        assert item_error("{\"id\":\"a\",\"type\":\"cpu\",\"cpu\":null}") == "ok"
     }
 }

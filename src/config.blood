@@ -16,7 +16,7 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -44,7 +44,7 @@ pub struct Refresh {
 @derive(Copy, Eq, Show)
 pub enum OnError { Show, KeepLast, Hide }
 
-/// How a command item looks in one state.
+/// How an item looks in one state.
 @derive(Eq, Show)
 pub struct Appearance { pub symbol: Option<Symbol> = .None, pub tint: Option<str> = .None }
 
@@ -60,6 +60,64 @@ pub struct ShellCommand {
     pub success: Appearance = Appearance {}
     pub failure: Appearance = Appearance {}
     pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct BatterySettings {
+    /// Five symbols, from empty to full, or none for the defaults.
+    pub levels: Vec<Symbol> = []
+    pub charging_levels: Vec<Symbol> = []
+    pub charging: Appearance = Appearance {}
+    pub plugged_in: Appearance = Appearance {}
+    pub low_tint: Option<str> = .None
+    pub low_threshold: i64 = 20
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct VolumeSettings {
+    /// Four symbols, for zero, low, medium and high, or none for the defaults.
+    pub levels: Vec<Symbol> = []
+    pub muted: Appearance = Appearance {}
+    pub fixed: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct NetworkSettings {
+    /// Shows any other kind of connection as offline.
+    pub interface: Option<Connection> = .None
+    pub wifi: Appearance = Appearance {}
+    pub ethernet: Appearance = Appearance {}
+    pub cellular: Appearance = Appearance {}
+    pub other: Appearance = Appearance {}
+    pub offline: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_disconnected: bool = false
+}
+
+@derive(Eq, Show)
+pub struct CpuSettings {
+    pub low: Appearance = Appearance {}
+    pub medium: Appearance = Appearance {}
+    pub high: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub warning_threshold: i64 = 60
+    pub high_threshold: i64 = 85
+    pub smoothing_samples: u64 = 1
+    pub show_symbol: bool = true
+}
+
+/// What only one type of item has, matching its `kind`.
+@derive(Eq, Show)
+pub enum Settings {
+    None
+    Command(ShellCommand)
+    Battery(BatterySettings)
+    Volume(VolumeSettings)
+    Network(NetworkSettings)
+    Cpu(CpuSettings)
 }
 
 @derive(Copy, Eq, Show)
@@ -122,8 +180,7 @@ pub struct Item {
     pub style: ItemStyle = ItemStyle {}
     pub action: Option<Action> = .None
     pub refresh: Option<Refresh> = .None
-    /// Set exactly when `kind` is `Command`.
-    pub command: Option<ShellCommand> = .None
+    pub settings: Settings = .None
     /// Text shown in a popover when the item is clicked.
     pub popup: Option<str> = .None
     pub item_spacing: f64 = 4.0
@@ -327,14 +384,17 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "group" => ItemType.Group
         "popup" => ItemType.Popup
         "command" => ItemType.Command
+        "battery" => ItemType.Battery
+        "volume" => ItemType.Volume
+        "network" => ItemType.Network
+        "cpu" => ItemType.Cpu
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
         "secondaryAction", "plugin",
-        "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory", "cpu",
-        "battery", "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
-        "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn", "network",
-        "volume",
+        "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory",
+        "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
+        "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -347,12 +407,8 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         }
         text = .Some(Template.parse(source, kind, "$path.text")?)
     }
-    let command: Option<ShellCommand> = .None
-    if child(value, "command") is .Some(settings) {
-        if kind != .Command { fail invalid(path, "Widget settings must match the item type.") }
-        command = .Some(decode_command(settings, "$path.command")?)
-    } else if kind == .Command {
-        fail invalid("$path.command", "Command settings are required.")
+    for key in ["command", "battery", "volume", "network", "cpu"] {
+        if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
     if kind != .Group {
         for key in ["itemSpacing", "childStyle"] {
@@ -392,7 +448,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         style: decode_style(value, path, "style")?
         action: decode_action(value, path)?
         refresh: decode_refresh(value, path)?
-        command
+        settings: decode_settings(value, path, kind)?
         popup: string(value, path, "popup")?
         item_spacing: ranged(value, path, "itemSpacing", 96.0)? ?? 4.0
         child_style: decode_style(value, path, "childStyle")?
@@ -435,54 +491,182 @@ priv fn decode_refresh(item: std.json.Value, item_path: str) -> Option<Refresh> 
 }
 
 priv fn decode_command(value: std.json.Value, path: str) -> ShellCommand fails { ConfigError } {
-    require_object(value, path)?
-    if child(value, "showValue").is_some() { fail invalid("$path.showValue", REMOVED_TEXT) }
     let .Some(script) = string(value, path, "script")? else {
         fail invalid("$path.script", "Required value is missing.")
     }
     if script.trim().is_empty() { fail invalid("$path.script", "Must not be blank.") }
-    let max_length = number(value, path, "maxLength")? ?? 256.0
-    if std.f64.trunc(max_length) != max_length || max_length < 1.0 || max_length > 4096.0 {
-        fail invalid("$path.maxLength", "Must be between 1 and 4096.")
-    }
     let output = choice(value, path, "output", ["stdout", "combined"])?
     let json = choice(value, path, "format", ["text", "json"])? == .Some("json")
     if json && output == .Some("combined") { fail invalid("$path.output", "JSON output requires stdout.") }
 
-    let symbols = child(value, "symbols") ?? std.json.Value.Null
-    let tints = child(value, "tints") ?? std.json.Value.Null
-    if !symbols.is_null() {
-        require_object(symbols, "$path.symbols")?
-        let font = string(symbols, "$path.symbols", "font")?
-        if font is .Some(name) && name.trim().is_empty() { fail invalid("$path.symbols.font", "Must not be blank.") }
-        let _ = within(symbols, "$path.symbols", "size", 8.0, 72.0)?
-    }
-    if !tints.is_null() { require_object(tints, "$path.tints")? }
+    let looks = decode_looks(value, path)?
     ShellCommand {
         script
         timeout_ms: ((within(value, path, "timeout", 0.1, 60.0)? ?? 5.0) * 1000.0).to_u64()
         merge_stderr: !json && output != .Some("stdout")
         json
-        max_length: max_length.to_u64()
+        max_length: (whole(value, path, "maxLength", 1, 4096)? ?? 256).to_u64()
         on_error: match choice(value, path, "onError", ["show", "keepLast", "hide"])? ?? "show" {
             "keepLast" => .KeepLast
             "hide" => .Hide
             _ => .Show
         }
-        running: decode_appearance(symbols, tints, path, "running")?
-        success: decode_appearance(symbols, tints, path, "success")?
-        failure: decode_appearance(symbols, tints, path, "failure")?
+        running: looks.appearance("running")?
+        success: looks.appearance("success")?
+        failure: looks.appearance("failure")?
         show_symbol: boolean(value, path, "showSymbol")? ?? true
     }
 }
 
-priv fn decode_appearance(symbols: std.json.Value, tints: std.json.Value, path: str, state: str) -> Appearance fails { ConfigError } {
-    let symbol: Option<Symbol> = .None
-    if child(symbols, state) is .Some(found) {
-        let font = string(symbols, "$path.symbols", "font")?
-        symbol = .Some(decode_symbol(found, "$path.symbols.$state", font, number(symbols, "$path.symbols", "size")?)?)
+/// A settings block's `symbols` and `tints`, null when left out.
+priv struct Looks { path: str, symbols: std.json.Value, tints: std.json.Value, font: Option<str>, size: Option<f64> }
+
+priv fn decode_looks(value: std.json.Value, path: str) -> Looks fails { ConfigError } {
+    let looks = Looks {
+        path: path.clone()
+        symbols: child(value, "symbols") ?? std.json.Value.Null
+        tints: child(value, "tints") ?? std.json.Value.Null
+        font: .None
+        size: .None
     }
-    Appearance { symbol, tint: color(tints, "$path.tints", state)? }
+    if !looks.symbols.is_null() {
+        require_object(looks.symbols, "$path.symbols")?
+        looks.font = string(looks.symbols, "$path.symbols", "font")?
+        if looks.font is .Some(name) && name.trim().is_empty() { fail invalid("$path.symbols.font", "Must not be blank.") }
+        looks.size = within(looks.symbols, "$path.symbols", "size", 8.0, 72.0)?
+    }
+    if !looks.tints.is_null() { require_object(looks.tints, "$path.tints")? }
+    looks
+}
+
+priv fn Looks.symbol(looks: Looks, key: str) -> Option<Symbol> fails { ConfigError } {
+    let .Some(found) = child(looks.symbols, key) else { return .None }
+    .Some(decode_symbol(found, "${looks.path}.symbols.$key", looks.font, looks.size)?)
+}
+
+priv fn Looks.tint(looks: Looks, key: str) -> Option<str> fails { ConfigError } { color(looks.tints, "${looks.path}.tints", key)? }
+
+priv fn Looks.appearance(looks: Looks, state: str) -> Appearance fails { ConfigError } {
+    Appearance { symbol: looks.symbol(state)?, tint: looks.tint(state)? }
+}
+
+/// Symbols for `count` levels, or none when the setting is left out.
+priv fn Looks.levels(looks: Looks, key: str, count: u64, reason: str) -> Vec<Symbol> fails { ConfigError } {
+    let .Some(list) = child(looks.symbols, key) else { return [] }
+    let path = "${looks.path}.symbols.$key"
+    let .List { items } = list else { fail invalid(path, "Expected an array.") }
+    if items.len() != count { fail invalid(path, reason) }
+    let symbols: Vec<Symbol> = []
+    for i in 0..items.len() { symbols.push(decode_symbol(items[i], "$path[$i]", looks.font, looks.size)?) }
+    symbols
+}
+
+/// Reads the block named after the item's type. Only commands need one.
+priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) -> Settings fails { ConfigError } {
+    let (key, removed): (str, Vec<str>) = match kind {
+        .Command => ("command", ["showValue"])
+        .Battery => ("battery", ["showPercentage"])
+        .Volume => ("volume", ["showPercentage"])
+        .Network => ("network", ["showLabel", "labels"])
+        .Cpu => ("cpu", ["showLabel", "showPercentage"])
+        _ => return .None
+    }
+    let path = "$item_path.$key"
+    let found = child(item, key)
+    if found.is_none() && kind == .Command { fail invalid(path, "Command settings are required.") }
+    // Reading any key of a null finds nothing, which gives the defaults.
+    let value = found ?? std.json.Value.Null
+    if !value.is_null() { require_object(value, path)? }
+    for name in removed {
+        if child(value, name).is_some() { fail invalid("$path.$name", REMOVED_TEXT) }
+    }
+    match kind {
+        .Battery => .Battery(decode_battery(value, path)?)
+        .Volume => .Volume(decode_volume(value, path)?)
+        .Network => .Network(decode_network(value, path)?)
+        .Cpu => .Cpu(decode_cpu(value, path)?)
+        _ => .Command(decode_command(value, path)?)
+    }
+}
+
+priv fn decode_battery(value: std.json.Value, path: str) -> BatterySettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let reason = "Provide five symbols for 0, 25, 50, 75, and 100 percent."
+    BatterySettings {
+        levels: looks.levels("levels", 5, reason)?
+        charging_levels: looks.levels("chargingLevels", 5, reason)?
+        charging: looks.appearance("charging")?
+        plugged_in: looks.appearance("pluggedIn")?
+        low_tint: looks.tint("low")?
+        low_threshold: whole(value, path, "lowThreshold", 0, 100)? ?? 20
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_volume(value: std.json.Value, path: str) -> VolumeSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    VolumeSettings {
+        levels: looks.levels("levels", 4, "Provide four symbols for zero, low, medium, and high volume.")?
+        muted: looks.appearance("muted")?
+        fixed: looks.appearance("fixed")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_network(value: std.json.Value, path: str) -> NetworkSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let states: Vec<str> = ["wifi", "ethernet", "cellular", "other", "offline"]
+    if looks.symbols is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys[i].clone()
+            if !states.contains(name) && name != "font" && name != "size" {
+                fail invalid("$path.symbols.$name", "Unknown network symbol key.")
+            }
+        }
+    }
+    if looks.tints is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys[i].clone()
+            if !states.contains(name) { fail invalid("$path.tints.$name", "Unknown network connection type.") }
+        }
+    }
+    NetworkSettings {
+        interface: match choice(value, path, "interface", ["wifi", "ethernet", "cellular", "other", "offline"])? {
+            .Some("wifi") => .Some(Connection.Wifi)
+            .Some("ethernet") => .Some(Connection.Ethernet)
+            .Some("cellular") => .Some(Connection.Cellular)
+            .Some("other") => .Some(Connection.Other)
+            .Some(_) => fail invalid("$path.interface", "Select a connected interface type.")
+            .None => .None
+        }
+        wifi: looks.appearance("wifi")?
+        ethernet: looks.appearance("ethernet")?
+        cellular: looks.appearance("cellular")?
+        other: looks.appearance("other")?
+        offline: looks.appearance("offline")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_disconnected: boolean(value, path, "hideWhenDisconnected")? ?? false
+    }
+}
+
+priv fn decode_cpu(value: std.json.Value, path: str) -> CpuSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let warning = whole(value, path, "warningThreshold", 0, 100)? ?? 60
+    let high = whole(value, path, "highThreshold", 0, 100)? ?? 85
+    if warning >= high {
+        fail invalid(path, "CPU thresholds must be between 0 and 100, with warningThreshold below highThreshold.")
+    }
+    CpuSettings {
+        low: looks.appearance("low")?
+        medium: looks.appearance("medium")?
+        high: looks.appearance("high")?
+        unavailable: looks.appearance("unavailable")?
+        warning_threshold: warning
+        high_threshold: high
+        smoothing_samples: (whole(value, path, "smoothingSamples", 1, 30)? ?? 1).to_u64()
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
 }
 
 priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fails { ConfigError } {
@@ -551,6 +735,15 @@ priv fn within(value: std.json.Value, path: str, key: str, min: f64, max: f64) -
         fail invalid(join_path(path, key), "Must be between $min and $max.")
     }
     found
+}
+
+/// A whole number.
+priv fn whole(value: std.json.Value, path: str, key: str, min: i64, max: i64) -> Option<i64> fails { ConfigError } {
+    let .Some(found) = number(value, path, key)? else { return .None }
+    if std.f64.trunc(found) != found || found < min.to_f64() || found > max.to_f64() {
+        fail invalid(join_path(path, key), "Must be between $min and $max.")
+    }
+    .Some(found.to_i64())
 }
 
 priv fn ranged(value: std.json.Value, path: str, key: str, max: f64) -> Option<f64> fails { ConfigError } {
