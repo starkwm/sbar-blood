@@ -15,15 +15,10 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
-      - name: Install Blood
-        env:
-          BLOOD_VERSION: 0.0.20
-          # The v0.0.20 tag.
-          BLOOD_COMMIT: aca318dd3399d2e5fd63f1c4ac201eb34419c615
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Set up Blood
+        uses: starkwm/workflows/.github/actions/setup-blood@9312f94dd848fef319b563eaf98c070cf1a774f6
+        with:
+          version: 0.0.20
       - name: Fetch dependencies
         run: blood pkg fetch
       - name: Check
