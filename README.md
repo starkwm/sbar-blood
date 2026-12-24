@@ -28,7 +28,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
-- **Items:** `text`, `datetime`, `frontApplication`, `divider` and `spacer`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer` and nested `group`
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
 - **Clicks:** `primaryAction` with `command`, `url` or `application`
 - **Commands:** `start`, `validate`, `query`, `reload` and `stop`
@@ -39,6 +39,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `query` returns the configuration as written, without filling in defaults.
 - `query --diagnostics` has no event history, and does not report a click command's exit status.
 - Click commands have no time limit.
+- A `spacer` inside a `group` keeps its minimum width.
 - The bar moves with desktop transitions instead of staying in its own Space.
 
 ## Development

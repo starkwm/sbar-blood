@@ -148,7 +148,7 @@ static NSRect rectOf(NSDictionary *value) {
     [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
     NSMutableArray *elements = [NSMutableArray array];
     for (NSDictionary *item in panel[@"items"]) {
-        if ([item[@"divider"] boolValue]) continue;
+        if ([item[@"divider"] boolValue] || [item[@"group"] boolValue]) continue;
         SbarElement *element = [SbarElement new];
         element.view = self;
         element.item = item;

@@ -61,3 +61,18 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
 }
+
+test "decode checks nested items like top-level ones" {
+    provide { fake.Bar } {
+        assert item_error("{\"id\":\"g\",\"type\":\"group\",\"children\":[{\"id\":\"g\",\"type\":\"text\"}]}")
+            == "items.left[0].children[0].id: Duplicate ID 'g'."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"itemSpacing\":2}")
+            == "items.left[0].itemSpacing: Only group items support itemSpacing."
+        assert item_error("{\"id\":\"g\",\"type\":\"group\",\"text\":\"\"}") == "items.left[0].text: This item has no text."
+
+        let nested = "{\"id\":\"leaf\",\"type\":\"text\"}"
+        for i in 0..8 { nested = "{\"id\":\"g$i\",\"type\":\"group\",\"children\":[$nested]}" }
+        assert item_error(nested) == "ok"
+        assert item_error("{\"id\":\"top\",\"type\":\"group\",\"children\":[$nested]}").ends_with("at most eight levels.")
+    }
+}

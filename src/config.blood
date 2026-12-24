@@ -16,7 +16,7 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -76,6 +76,8 @@ pub struct Item {
     pub id: str
     pub kind: ItemType
     pub section: Section
+    /// The position of the item it is nested in.
+    pub parent: Option<u64> = .None
     pub enabled: bool = true
     pub text: str = ""
     pub symbol: Option<Symbol> = .None
@@ -87,13 +89,16 @@ pub struct Item {
     pub priority: i64 = 0
     pub style: ItemStyle = ItemStyle {}
     pub action: Option<Action> = .None
+    pub item_spacing: f64 = 4.0
+    /// Defaults for a group's children, over the group's own defaults.
+    pub child_style: ItemStyle = ItemStyle {}
 }
 
 @derive(Eq)
 pub struct Configuration {
     pub bar: BarSettings
     pub theme: Theme
-    /// Left, then center, then right.
+    /// Left, then center, then right, each item followed by its children.
     pub items: Vec<Item>
     /// The JSON it came from, for `query`.
     pub source: std.json.Value
@@ -122,9 +127,9 @@ pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { C
     let sections = object(root, "", "items")?
 
     let items: Vec<Item> = []
-    decode_items(sections, "left", .Left, mut items)?
-    decode_items(sections, "center", .Center, mut items)?
-    decode_items(sections, "right", .Right, mut items)?
+    decode_items(sections, "left", "items.left", .Left, .None, 0, mut items)?
+    decode_items(sections, "center", "items.center", .Center, .None, 0, mut items)?
+    decode_items(sections, "right", "items.right", .Right, .None, 0, mut items)?
     Configuration { bar, theme, items, source: root }
 }
 
@@ -223,16 +228,29 @@ priv fn decode_style(parent: std.json.Value, parent_path: str, key: str) -> Item
     }
 }
 
-priv fn decode_items(sections: std.json.Value, name: str, section: Section, mut out: Vec<Item>) needs { Bar } fails { ConfigError } {
-    let .Some(list) = child(sections, name) else { return }
-    let .List { items } = list else { fail invalid("items.$name", "Expected an array.") }
+/// Reads the item list at `key`, then the lists nested in it.
+priv fn decode_items(
+    owner: std.json.Value,
+    key: str,
+    list_path: str,
+    section: Section,
+    parent: Option<u64>,
+    depth: u64,
+    mut out: Vec<Item>,
+) needs { Bar } fails { ConfigError } {
+    let .Some(list) = child(owner, key) else { return }
+    if depth > 8 { fail invalid(list_path, "Groups may nest at most eight levels.") }
+    let .List { items } = list else { fail invalid(list_path, "Expected an array.") }
     for i in 0..items.len() {
-        let path = "items.$name[$i]"
+        let path = "$list_path[$i]"
         let item = decode_item(items[i], path, section)?
+        item.parent = parent
         for other in out {
             if other.id == item.id { fail invalid("$path.id", "Duplicate ID '${item.id}'.") }
         }
+        let index = out.len()
         out.push(move item)
+        decode_items(items[i], "children", "$path.children", section, .Some(index), depth + 1, mut out)?
     }
 }
 
@@ -249,10 +267,11 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "frontApplication" => ItemType.FrontApplication
         "divider" => ItemType.Divider
         "spacer" => ItemType.Spacer
+        "group" => ItemType.Group
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "secondaryAction", "popup", "children", "itemSpacing", "childStyle", "refresh", "command", "plugin",
+        "secondaryAction", "popup", "refresh", "command", "plugin",
         "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory", "cpu",
         "battery", "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
         "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn", "network",
@@ -264,11 +283,16 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     let text = string(value, path, "text")?
     if text is .Some(literal) {
         match kind {
-            .Divider | .Spacer => fail invalid("$path.text", "This item has no text.")
+            .Divider | .Spacer | .Group => fail invalid("$path.text", "This item has no text.")
             .Text => if literal.contains("{") || literal.contains("}") {
                 fail unsupported("$path.text", "Text templates")
             }
             _ => fail unsupported("$path.text", "Text templates")
+        }
+    }
+    if kind != .Group {
+        for key in ["itemSpacing", "childStyle"] {
+            if child(value, key).is_some() { fail invalid("$path.$key", "Only group items support $key.") }
         }
     }
     let time_zone = string(value, path, "timeZone")?
@@ -299,6 +323,8 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         priority: priority.to_i64()
         style: decode_style(value, path, "style")?
         action: decode_action(value, path)?
+        item_spacing: ranged(value, path, "itemSpacing", 96.0)? ?? 4.0
+        child_style: decode_style(value, path, "childStyle")?
     }
 }
 

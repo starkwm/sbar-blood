@@ -53,6 +53,8 @@ pub struct Node {
     pub radius: f64
     pub interactive: bool
     pub divider: bool
+    /// Only a background: its children follow as nodes of their own.
+    pub group: bool
 }
 
 @derive(Eq, std.Json)

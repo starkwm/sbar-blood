@@ -9,7 +9,11 @@ pub struct Values {
     pub dates: Vec<str> = []
 }
 
-priv struct Placed { index: u64, width: f64, size: Size, content: Content, style: ItemStyle }
+/// A measured item. `size` is its content without padding.
+priv struct Placed { index: u64, width: f64, size: Size, content: Content, style: ItemStyle, children: Vec<Placed> = [] }
+
+/// The item's height with padding.
+priv fn Placed.height(p: Placed) -> f64 { p.size.height + (p.style.vertical_padding ?? 0.0) * 2.0 }
 
 /// The bar's frame in global bottom-left coordinates. A top bar covers the menu bar; a bottom bar
 /// stays clear of the Dock.
@@ -94,7 +98,9 @@ priv fn place_section(
     let i: u64 = 0
     while i < config.items.len() {
         let item = config.items[i]
-        if item.enabled && item.section == section { placed.push(measure_item(theme, item, i, values)) }
+        if item.parent.is_none() && item.section == section {
+            if measure_item(config, i, theme.item_style, values) is .Some(entry) { placed.push(entry.clone()) }
+        }
         i += 1
     }
     while placed.len() > 1 && total_width(placed, theme.item_spacing) > available {
@@ -111,27 +117,48 @@ priv fn place_section(
     let x = area.0 + if spacers > 0.0 { 0.0 } else { spare * align }
     let limit = at_least_zero(height - theme.vertical_padding * 2.0)
     for entry in placed {
-        let item = config.items[entry.index]
-        if item.kind == .Spacer {
-            x += entry.width + spare / spacers + theme.item_spacing
-            continue
-        }
-        nodes.push(make_node(item, entry, std.f64.round(x), height, limit))
-        x += entry.width + theme.item_spacing
+        let extra = if config.items[entry.index].kind == .Spacer { spare / spacers } else { 0.0 }
+        add_nodes(config, entry, x, height / 2.0, limit, mut nodes)
+        x += entry.width + extra + theme.item_spacing
     }
 }
 
-priv fn measure_item(theme: Theme, item: Item, index: u64, values: Values) -> Placed needs { Bar } {
-    let style = resolve(item.style, theme.item_style)
+/// Measures an item and its children. `.None` when it is disabled, or a group with nothing to show.
+priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, values: Values) -> Option<Placed> needs { Bar } {
+    let item = config.items[index]
+    if !item.enabled { return .None }
+    let style = resolve(item.style, defaults)
+    let children: Vec<Placed> = []
+    if item.kind == .Group {
+        children = measure_children(config, index, resolve(item.child_style, defaults), values)
+        if children.is_empty() { return .None }
+    }
     let content = content_of(item, style, index, values)
     let size = match item.kind {
         .Divider => Size { width: 1.0, height: 16.0 }
         .Spacer => Size { width: 8.0, height: 0.0 }
+        .Group => {
+            let height: f64 = 0.0
+            for entry in children { height = height.max(entry.height()) }
+            Size { width: total_width(children, item.item_spacing), height }
+        }
         _ => Bar.measure(content)
     }
     let natural = size.width + (style.horizontal_padding ?? 0.0) * 2.0
     let width = style.width ?? natural.max(style.min_width ?? 0.0)
-    Placed { index, width, size, content, style }
+    .Some(Placed { index, width, size, content, style, children })
+}
+
+priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, values: Values) -> Vec<Placed> needs { Bar } {
+    let children: Vec<Placed> = []
+    let i = parent + 1
+    while i < config.items.len() {
+        if config.items[i].parent == .Some(parent) {
+            if measure_item(config, i, defaults, values) is .Some(entry) { children.push(entry.clone()) }
+        }
+        i += 1
+    }
+    children
 }
 
 priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> Content {
@@ -139,7 +166,7 @@ priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> 
         .Text => item.text.clone()
         .Datetime => if index < values.dates.len() { values.dates[index].clone() } else { "" }
         .FrontApplication => values.front_application.clone()
-        .Divider | .Spacer => return Content {}
+        .Divider | .Spacer | .Group => return Content {}
     }
     let size = style.font_size ?? 13.0
     let content = Content {
@@ -159,33 +186,49 @@ priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> 
     content
 }
 
-priv fn make_node(item: Item, entry: Placed, x: f64, height: f64, limit: f64) -> Node {
+/// Adds an item's node, then its children's, centered on `middle` and at most `limit` high.
+priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64, limit: f64, mut nodes: Vec<Node>) {
+    let item = config.items[entry.index]
+    if item.kind == .Spacer { return }
     let style = entry.style
-    let horizontal = (style.horizontal_padding ?? 0.0).min(entry.width / 2.0)
-    let vertical = style.vertical_padding ?? 0.0
-    let outer_height = (entry.size.height + vertical * 2.0).min(limit)
-    let inner_height = entry.size.height.min(outer_height)
-    let label = if entry.content.text.is_empty() { item.id.clone() } else { entry.content.text.clone() }
+    let x = std.f64.round(start)
+    let padding = (style.horizontal_padding ?? 0.0).min(entry.width / 2.0)
+    let height = entry.height().min(limit)
+    let inner_height = entry.size.height.min(height)
     let inner = Frame {
-        x: x + horizontal
-        y: (height - inner_height) / 2.0
-        width: entry.width - horizontal * 2.0
+        x: x + padding
+        y: middle - inner_height / 2.0
+        width: entry.width - padding * 2.0
         height: inner_height
     }
-    Node {
+    let alignment = own(style.alignment, "center")
+    nodes.push(Node {
         index: entry.index
-        label
-        frame: Frame { x, y: (height - outer_height) / 2.0, width: entry.width, height: outer_height }
+        label: if entry.content.text.is_empty() { item.id.clone() } else { entry.content.text.clone() }
+        frame: Frame { x, y: middle - height / 2.0, width: entry.width, height }
         inner
         content: entry.content.clone()
-        alignment: own(style.alignment, "center")
+        alignment: alignment.clone()
         tint: own(style.tint, "")
         hover_tint: own(style.hover_tint, "")
         background: own(style.background, "")
         hover_background: own(style.hover_background, "")
         radius: style.corner_radius ?? 0.0
-        interactive: item.action.is_some()
+        // As in sbar, a group's children take its clicks.
+        interactive: item.action.is_some() && item.kind != .Group
         divider: item.kind == .Divider
+        group: item.kind == .Group
+    })
+
+    let spare = at_least_zero(inner.width - entry.size.width)
+    let child_x = inner.x + match alignment {
+        "leading" => 0.0
+        "trailing" => spare
+        _ => spare / 2.0
+    }
+    for child_entry in entry.children {
+        add_nodes(config, child_entry, child_x, middle, inner_height, mut nodes)
+        child_x += child_entry.width + item.item_spacing
     }
 }
 

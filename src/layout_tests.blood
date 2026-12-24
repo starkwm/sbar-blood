@@ -80,3 +80,39 @@ test "an item's own style overrides the theme's" {
         assert panel.items[0].tint == "#ffffff"
     }
 }
+
+test "a group places its children inside its padding" {
+    provide { fake.Bar } {
+        let panel = panel_of("""
+{"left": [
+    {"id": "g", "type": "group", "itemSpacing": 6, "style": {"horizontalPadding": 10, "verticalPadding": 2},
+     "childStyle": {"horizontalPadding": 1, "tint": "#111111"}, "children": [
+        {"id": "a", "type": "text", "text": "ab"},
+        {"id": "hidden", "type": "text", "text": "ab", "enabled": false},
+        {"id": "b", "type": "text", "text": "ab", "style": {"tint": "#222222"}}
+     ]},
+    {"id": "c", "type": "text", "text": "ab"}
+]}
+""", Bar.screens()[0].clone())?
+        assert starts(panel) == [0.0, 10.0, 38.0, 80.0]
+        assert panel.items[0].frame.width == 70.0
+        assert panel.items[0].frame.height == 20.0
+        assert [node.tint.clone() for node in panel.items] == ["", "#111111", "#222222", ""]
+    }
+}
+
+test "nested groups inherit child styles, and an empty group is hidden" {
+    provide { fake.Bar } {
+        let panel = panel_of("""
+{"left": [
+    {"id": "empty", "type": "group", "children": [{"id": "x", "type": "text", "enabled": false}]},
+    {"id": "g", "type": "group", "childStyle": {"tint": "#111111"}, "children": [
+        {"id": "inner", "type": "group", "children": [{"id": "a", "type": "text", "text": "ab"}]}
+    ]}
+]}
+""", Bar.screens()[0].clone())?
+        assert [node.label.clone() for node in panel.items] == ["g", "inner", "ab"]
+        assert panel.items[2].frame.x == 0.0
+        assert panel.items[2].tint == "#111111"
+    }
+}
