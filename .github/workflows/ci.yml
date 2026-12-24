@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Set up Blood
-        uses: starkwm/workflows/.github/actions/setup-blood@9312f94dd848fef319b563eaf98c070cf1a774f6
+        uses: starkwm/workflows/.github/actions/setup-blood@a64d6f333ab503c631c0fc472b1eefa6d8e20fd0
         with:
           version: 0.0.22
       - name: Fetch dependencies
