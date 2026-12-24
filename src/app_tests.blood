@@ -65,11 +65,11 @@ test "a click runs the item's action unless its panel is outdated" {
             {"id":"b","type":"text","text":"y","primaryAction":{"kind":"url","value":"file:///etc"}}
 """)?
         let app = App.new(PATH, "")?
-        app.click(0, app.generation - 1)
+        app.click(1, 0, 0, app.generation - 1)
         assert fake.Control.opened().is_empty()
-        app.click(0, app.generation)
+        app.click(1, 0, 0, app.generation)
         assert fake.Control.opened() == ["https://a.example"]
-        app.click(1, app.generation)
+        app.click(1, 0, 1, app.generation)
         assert app.action_error == .Some("Invalid URL action.")
         assert fake.Control.opened().len() == 1
     }
@@ -82,7 +82,91 @@ test "a clock tick does not make a waiting click outdated" {
         fake.Control.set_date("12:01")
         app.tick()
         assert fake.Control.panels()[0].generation == drawn
+        write_items("{\"id\": \"t\", \"type\": \"text\"}")?
         app.reload()
         assert fake.Control.panels()[0].generation != drawn
+    }
+}
+
+/// A popup "p" holding text "a" and popup "q", which holds "b"; then a plain popup string on "t".
+priv const POPUPS: str = """
+{"id": "p", "type": "popup", "children": [
+    {"id": "a", "type": "text", "text": "abc"},
+    {"id": "q", "type": "popup", "text": "More", "children": [{"id": "b", "type": "text", "text": "b"}]}
+]},
+{"id": "t", "type": "text", "text": "t", "popup": "Details"}
+"""
+
+priv fn anchors() -> Vec<u64> needs { fake.Control } { [popup.anchor for popup in fake.Control.popups()] }
+
+test "clicking an item toggles its popover, and clicking another moves it" {
+    provide { fake.Bar, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items(POPUPS)?
+        let app = App.new(PATH, "")?
+        assert labels() == ["p", "t"]
+        app.click(1, 0, 0, app.generation)
+        let popup = fake.Control.popups()[0].clone()
+        assert popup.anchor == 0
+        assert [node.label.clone() for node in popup.items] == ["abc", "More"]
+        assert [node.frame.y for node in popup.items] == [0.0, 24.0]
+        assert popup.width == 40.0
+        assert popup.height == 40.0
+
+        app.click(1, 0, 4, app.generation)
+        assert anchors() == [4]
+        assert fake.Control.popups()[0].text == "Details"
+        app.click(1, 0, 4, app.generation)
+        assert anchors().is_empty()
+    }
+}
+
+test "a nested popover closes without its parent" {
+    provide { fake.Bar, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items(POPUPS)?
+        let app = App.new(PATH, "")?
+        app.click(1, 0, 0, app.generation)
+        app.click(1, 1, 2, app.generation)
+        assert anchors() == [0, 2]
+        app.close_popups(1)
+        assert anchors() == [0]
+        app.click(1, 1, 2, app.generation)
+        app.click(1, 0, 0, app.generation)
+        assert anchors().is_empty()
+    }
+}
+
+test "popovers close when the configuration changes or their display goes" {
+    provide { fake.Bar, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items(POPUPS)?
+        let app = App.new(PATH, "")?
+        app.click(1, 0, 0, app.generation)
+        app.reload()
+        assert anchors() == [0]
+        write_items("{\"id\": \"p\", \"type\": \"popup\"}")?
+        app.reload()
+        assert anchors().is_empty()
+        app.click(1, 0, 0, app.generation)
+        fake.Control.set_screens([])
+        app.render()
+        assert anchors().is_empty()
+        assert app.open.is_empty()
+    }
+}
+
+test "an open popover shows a failed action and follows the clock" {
+    provide { fake.Bar, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("""
+{"id": "p", "type": "popup", "children": [
+    {"id": "c", "type": "datetime"},
+    {"id": "x", "type": "text", "text": "x", "primaryAction": {"kind": "application", "value": "missing"}}
+]}
+""")?
+        let app = App.new(PATH, "")?
+        app.click(1, 0, 0, app.generation)
+        app.click(1, 1, 2, app.generation)
+        assert fake.Control.popups()[0].error == "Application not found."
+        fake.Control.set_date("12:01")
+        app.tick()
+        assert fake.Control.popups()[0].items[0].label == "12:01"
     }
 }

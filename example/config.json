@@ -21,9 +21,38 @@
     ],
     "center": [{ "id": "title", "type": "text", "text": "sbar-blood", "style": { "tint": "#A6E3A1" } }],
     "right": [
-      { "id": "utc", "type": "datetime", "format": "HH:mm 'UTC'", "timeZone": "UTC" },
-      { "id": "divider", "type": "divider" },
-      { "id": "clock", "type": "datetime", "format": "EEE d MMM  HH:mm:ss", "symbol": "clock" }
+      {
+        "id": "links",
+        "type": "popup",
+        "text": "Links",
+        "symbol": "link",
+        "popup": "Open in the browser",
+        "children": [
+          {
+            "id": "sbar",
+            "type": "text",
+            "text": "sbar",
+            "primaryAction": { "kind": "url", "value": "https://github.com/starkwm/sbar" }
+          },
+          {
+            "id": "blood",
+            "type": "text",
+            "text": "Blood",
+            "primaryAction": { "kind": "url", "value": "https://blood-lang.org" }
+          }
+        ]
+      },
+      {
+        "id": "times",
+        "type": "group",
+        "itemSpacing": 6,
+        "style": { "background": "#313244" },
+        "children": [
+          { "id": "utc", "type": "datetime", "format": "HH:mm 'UTC'", "timeZone": "UTC" },
+          { "id": "divider", "type": "divider" },
+          { "id": "clock", "type": "datetime", "format": "EEE d MMM  HH:mm:ss", "symbol": "clock" }
+        ]
+      }
     ]
   }
 }

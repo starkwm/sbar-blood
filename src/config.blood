@@ -16,7 +16,7 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -89,6 +89,8 @@ pub struct Item {
     pub priority: i64 = 0
     pub style: ItemStyle = ItemStyle {}
     pub action: Option<Action> = .None
+    /// Text shown in a popover when the item is clicked.
+    pub popup: Option<str> = .None
     pub item_spacing: f64 = 4.0
     /// Defaults for a group's children, over the group's own defaults.
     pub child_style: ItemStyle = ItemStyle {}
@@ -103,6 +105,9 @@ pub struct Configuration {
     /// The JSON it came from, for `query`.
     pub source: std.json.Value
 }
+
+/// Whether a click opens a popover. A group's children take its clicks, so it never does.
+pub fn Item.opens_popup(item: Item) -> bool { item.kind == .Popup || (item.popup.is_some() && item.kind != .Group) }
 
 priv fn invalid(path: str, reason: str) -> ConfigError { ConfigError { message: "$path: $reason" } }
 
@@ -268,10 +273,11 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "divider" => ItemType.Divider
         "spacer" => ItemType.Spacer
         "group" => ItemType.Group
+        "popup" => ItemType.Popup
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "secondaryAction", "popup", "refresh", "command", "plugin",
+        "secondaryAction", "refresh", "command", "plugin",
         "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory", "cpu",
         "battery", "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
         "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn", "network",
@@ -284,7 +290,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     if text is .Some(literal) {
         match kind {
             .Divider | .Spacer | .Group => fail invalid("$path.text", "This item has no text.")
-            .Text => if literal.contains("{") || literal.contains("}") {
+            .Text | .Popup => if literal.contains("{") || literal.contains("}") {
                 fail unsupported("$path.text", "Text templates")
             }
             _ => fail unsupported("$path.text", "Text templates")
@@ -309,11 +315,11 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     }
     let styles = ["none", "short", "medium", "long", "full"]
     Item {
-        id
+        id: id.clone()
         kind
         section
         enabled: boolean(value, path, "enabled")? ?? true
-        text: text ?? ""
+        text: text ?? (if kind == .Popup { id.clone() } else { "" })
         symbol: decode_symbol(value, path)?
         symbol_right: choice(value, path, "symbolPosition", ["left", "right"])? == .Some("right")
         format: string(value, path, "format")? ?? ""
@@ -323,6 +329,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         priority: priority.to_i64()
         style: decode_style(value, path, "style")?
         action: decode_action(value, path)?
+        popup: string(value, path, "popup")?
         item_spacing: ranged(value, path, "itemSpacing", 96.0)? ?? 4.0
         child_style: decode_style(value, path, "childStyle")?
     }

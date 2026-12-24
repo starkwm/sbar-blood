@@ -28,7 +28,8 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup` and nested `group`
+- **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
 - **Clicks:** `primaryAction` with `command`, `url` or `application`
 - **Commands:** `start`, `validate`, `query`, `reload` and `stop`

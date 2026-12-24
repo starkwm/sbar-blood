@@ -63,7 +63,8 @@ pub fn run_daemon(path: str) needs {
         if interrupted { break }
         while Bar.next_event() is .Some(event) {
             match event {
-                .Clicked { index, generation } => app.click(index, generation)
+                .Clicked { display, depth, index, generation } => app.click(display, depth, index, generation)
+                .Missed { depth } => app.close_popups(depth)
                 .ScreensChanged => app.render()
             }
         }

@@ -82,6 +82,45 @@ pub fn layout_panel(config: Configuration, screen: Screen, values: Values, gener
     }
 }
 
+priv const POPUP_SPACING: f64 = 8.0
+priv const POPUP_MAX_WIDTH: f64 = 448.0
+
+/// The popover for the item at `anchor`, listing the item's children in a column.
+pub fn layout_popup(config: Configuration, anchor: u64, values: Values) -> Popup needs { Bar } {
+    let item = config.items[anchor]
+    let rows = measure_children(config, anchor, inherited_style(config, anchor), values)
+    let nodes: Vec<Node> = []
+    let width: f64 = 0.0
+    let y: f64 = 0.0
+    for row in mut rows {
+        if y > 0.0 { y += POPUP_SPACING }
+        row.width = row.width.min(POPUP_MAX_WIDTH)
+        let height = row.height()
+        add_nodes(config, row, 0.0, y + height / 2.0, height, mut nodes)
+        width = width.max(row.width)
+        y += height
+    }
+    Popup {
+        display: 0
+        depth: 1
+        anchor
+        above: config.bar.position == .Bottom
+        generation: 0
+        text: own(item.popup, "")
+        error: ""
+        width
+        height: y
+        items: nodes
+    }
+}
+
+/// The defaults that apply to an item: the theme's, then each enclosing group's child style.
+priv fn inherited_style(config: Configuration, index: u64) -> ItemStyle {
+    let .Some(parent) = config.items[index].parent else { return config.theme.item_style.clone() }
+    let outer = inherited_style(config, parent)
+    if config.items[parent].kind == .Group { resolve(config.items[parent].child_style, outer) } else { outer }
+}
+
 /// Places one region's items. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
 priv fn place_section(
     config: Configuration,
@@ -163,7 +202,7 @@ priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle
 
 priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> Content {
     let text = match item.kind {
-        .Text => item.text.clone()
+        .Text | .Popup => item.text.clone()
         .Datetime => if index < values.dates.len() { values.dates[index].clone() } else { "" }
         .FrontApplication => values.front_application.clone()
         .Divider | .Spacer | .Group => return Content {}
@@ -215,7 +254,7 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
         hover_background: own(style.hover_background, "")
         radius: style.corner_radius ?? 0.0
         // As in sbar, a group's children take its clicks.
-        interactive: item.action.is_some() && item.kind != .Group
+        interactive: item.kind != .Group && (item.action.is_some() || item.opens_popup())
         divider: item.kind == .Divider
         group: item.kind == .Group
     })

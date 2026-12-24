@@ -7,6 +7,9 @@ pub struct App {
     config_error: Option<str> = .None
     action_error: Option<str> = .None
     values: Values = Values {}
+    /// The items whose popovers are open, outermost first, and the display they are on.
+    open: Vec<u64> = []
+    popup_display: u32 = 0
     /// Counts configurations, since item positions mean nothing to another one.
     generation: u32 = 0
 }
@@ -25,8 +28,11 @@ pub fn App.reload(mut app: App) needs { Bar, std.sys.Fs } {
     match move loaded {
         .Ok(config) => {
             app.config_error = .None
+            // Other files changing beside the configuration also lead here, and must not close popovers.
+            if app.generation > 0 && config.source == app.config.source { return }
             app.generation = (app.generation + 1) % 1_000_000
             app.config = move config
+            app.close_popups(0)
             app.values.dates = format_dates(app.config)
             app.render()
         }
@@ -48,6 +54,7 @@ pub fn load_config(path: str, allow_missing: bool) -> Configuration needs { Bar,
 
 pub fn App.render(mut app: App) needs { Bar } {
     let kept: Vec<u32> = []
+    let anchors: Vec<Node> = []
     let position: u64 = 0
     for screen in Bar.screens() {
         let shown = match app.config.bar.displays {
@@ -57,10 +64,46 @@ pub fn App.render(mut app: App) needs { Bar } {
         }
         position += 1
         if !shown { continue }
-        Bar.render(layout_panel(app.config, screen, app.values, app.generation))
+        let panel = layout_panel(app.config, screen, app.values, app.generation)
+        Bar.render(panel)
         kept.push(screen.id)
+        if screen.id == app.popup_display { anchors = move panel.items }
     }
+    // Closing popovers before their panel keeps AppKit from detaching them itself.
+    app.render_popups(anchors)
     Bar.retain(kept)
+}
+
+/// Updates the open popovers, closing any whose item is no longer in `anchors`, the nodes one level up.
+priv fn App.render_popups(mut app: App, anchors: Vec<Node>) needs { Bar } {
+    let nodes = anchors.clone()
+    let depth: u64 = 0
+    while depth < app.open.len() {
+        let index = app.open[depth]
+        let shown = false
+        for node in nodes {
+            if node.index == index { shown = true }
+        }
+        if !shown {
+            app.close_popups(depth)
+            return
+        }
+        depth += 1
+        let popup = layout_popup(app.config, index, app.values)
+        popup.display = app.popup_display
+        popup.depth = depth
+        popup.generation = app.generation
+        popup.error = if app.action_error is .Some(message) { message.clone() } else { "" }
+        Bar.show_popup(popup)
+        nodes = move popup.items
+    }
+}
+
+/// Closes the popovers deeper than `depth`.
+pub fn App.close_popups(mut app: App, depth: u64) needs { Bar } {
+    if app.open.len() <= depth { return }
+    app.open.truncate(depth)
+    Bar.close_popups(depth)
 }
 
 /// Redraws if a clock now reads differently.
@@ -77,10 +120,20 @@ pub fn App.set_front_application(mut app: App, name: str) needs { Bar } {
     app.render()
 }
 
-pub fn App.click(mut app: App, index: u64, generation: u32) needs { Bar, std.sys.Env, std.sys.Process } {
-    if generation != app.generation || index >= app.config.items.len() { return }
-    let .Some(action) = app.config.items[index].action.clone() else { return }
-    app.action_error = run_action(action)
+/// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
+pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, std.sys.Env, std.sys.Process } {
+    if generation != app.generation || index >= app.config.items.len() || depth > app.open.len() { return }
+    if depth == 0 && display != app.popup_display { app.close_popups(0) }
+    let was_open = depth < app.open.len() && app.open[depth] == index
+    app.close_popups(depth)
+
+    let item = app.config.items[index].clone()
+    if item.action is .Some(action) { app.action_error = run_action(action) }
+    if item.opens_popup() && !was_open {
+        app.open.push(index)
+        app.popup_display = display
+    }
+    if !app.open.is_empty() { app.render() }
 }
 
 /// Answers every command except `stop`, which the caller handles.

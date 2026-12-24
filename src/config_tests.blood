@@ -56,7 +56,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
         let suffix = "is not supported by sbar-blood yet."
         assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"battery\"}") == "items.left[0].type: The item type 'battery' $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"popup\":\"Hi\"}") == "items.left[0].popup: This setting $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"refresh\":{}}") == "items.left[0].refresh: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"datetime\",\"text\":\"{value}\"}") == "items.left[0].text: Text templates $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }

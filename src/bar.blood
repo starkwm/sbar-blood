@@ -69,6 +69,25 @@ pub struct Panel {
     pub items: Vec<Node>
 }
 
+/// A popover attached to an item: text, then items, then an error.
+@derive(Eq, std.Json)
+pub struct Popup {
+    pub display: u32
+    /// 1 for a popover on the bar, 2 for one on an item in that popover, and so on.
+    pub depth: u64
+    /// The `index` of the item it points at, one level up.
+    pub anchor: u64
+    /// Whether it opens above its item.
+    pub above: bool
+    pub generation: u32
+    pub text: str
+    pub error: str
+    /// The size of `items`.
+    pub width: f64
+    pub height: f64
+    pub items: Vec<Node>
+}
+
 @derive(Eq, std.Json)
 pub struct DateFormat {
     pub format: str = ""
@@ -79,7 +98,10 @@ pub struct DateFormat {
 
 @derive(Copy, Eq, Show)
 pub enum BarEvent {
-    Clicked { index: u64, generation: u32 }
+    /// `depth` is 0 on the bar, and a popover's own depth inside one.
+    Clicked { display: u32, depth: u64, index: u64, generation: u32 }
+    /// A click that hit no item. Popovers deeper than `depth` should close.
+    Missed { depth: u64 }
     ScreensChanged
 }
 
@@ -94,6 +116,10 @@ pub service Bar {
     fn render(panel: Panel)
     /// Closes the panels of every other display.
     fn retain(displays: Vec<u32>)
+    /// Shows or updates the popover at `popup.depth`.
+    fn show_popup(popup: Popup)
+    /// Closes every popover deeper than `depth`.
+    fn close_popups(depth: u64)
     fn format_date(format: DateFormat) -> str
     fn is_time_zone(name: str) -> bool
     fn open_url(url: str) -> bool
@@ -102,14 +128,20 @@ pub service Bar {
     fn stop()
 }
 
+/// Matches `Packet` in shim.m.
+@repr(C) @derive(Copy)
+pub struct Packet { kind: u32 = 0, display: u32 = 0, depth: u32 = 0, index: u32 = 0, generation: u32 = 0 }
+
 pub extern service AppKit {
     fn start() -> i32 = "sbar_start"
     fn stop() = "sbar_stop"
-    fn read(mut index: i32, mut generation: i32) -> i32 = "sbar_read"
+    fn read(mut packet: Packet) = "sbar_read"
     fn screens(mut out: [u8]) -> i64 = "sbar_screens"
     fn measure(content: [u8], mut width: f64, mut height: f64) = "sbar_measure"
     fn render(panel: [u8]) = "sbar_render"
     fn retain(displays: [u32]) = "sbar_retain"
+    fn show_popup(popup: [u8]) = "sbar_show_popup"
+    fn close_popups(depth: u32) = "sbar_close_popups"
     fn is_time_zone(name: [u8]) -> i32 = "sbar_is_time_zone"
     fn format_date(format: [u8], mut out: [u8]) -> i64 = "sbar_format_date"
     fn open_url(url: [u8]) -> i32 = "sbar_open_url"
@@ -136,11 +168,13 @@ pub layer Bar.Live: Bar needs { AppKit } {
         if fd < 0 { .None } else { .Some(fd) }
     }
     fn next_event() -> Option<BarEvent> {
-        let index: i32 = 0
-        let generation: i32 = 0
-        match AppKit.read(mut index, mut generation) {
-            1 => .Some(.Clicked { index: index.to_u64(), generation: generation.to_u32() })
+        let packet = Packet {}
+        AppKit.read(mut packet)
+        let depth = packet.depth.to_u64()
+        match packet.kind {
+            1 => .Some(.Clicked { display: packet.display, depth, index: packet.index.to_u64(), generation: packet.generation })
             2 => .Some(.ScreensChanged)
+            3 => .Some(.Missed { depth })
             _ => .None
         }
     }
@@ -157,6 +191,8 @@ pub layer Bar.Live: Bar needs { AppKit } {
     }
     fn render(panel: Panel) { AppKit.render(std.bytes.of_str(std.json.encode(panel))) }
     fn retain(displays: Vec<u32>) { AppKit.retain(displays) }
+    fn show_popup(popup: Popup) { AppKit.show_popup(std.bytes.of_str(std.json.encode(popup))) }
+    fn close_popups(depth: u64) { AppKit.close_popups(depth.to_u32()) }
     fn format_date(format: DateFormat) -> str {
         let out = buffer()
         let count = AppKit.format_date(std.bytes.of_str(std.json.encode(format)), mut out.items.slice_mut(0, OUTPUT_BYTES))

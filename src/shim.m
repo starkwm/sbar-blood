@@ -5,16 +5,20 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EVENT_CLICK = 1, EVENT_SCREENS = 2 };
+enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3 };
+
+/// Matches `Packet` in bar.blood.
+typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
 
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
 static CFRunLoopObserverRef observer;
-static id screenToken;
+static id screenToken, outsideMonitor;
+/// The open popovers; the one at position 0 has depth 1.
+static NSMutableArray<NSPopover *> *popovers;
 
-static void post(int32_t kind, int32_t index, int32_t generation) {
-    int32_t packet[] = {kind, index, generation};
-    while (write(ends[1], packet, sizeof packet) < 0 && errno == EINTR) {}
+static void post(Packet packet) {
+    while (write(ends[1], &packet, sizeof packet) < 0 && errno == EINTR) {}
 }
 
 static NSDictionary *parse(const uint8_t *bytes, size_t length) {
@@ -124,6 +128,7 @@ static NSRect rectOf(NSDictionary *value) {
 @end
 
 @interface SbarView : NSView
+/// A panel, or the popup this view lists the items of.
 @property(nonatomic) NSDictionary *panel;
 @property NSVisualEffectView *blur;
 /// The `index` of an item, or -1.
@@ -196,6 +201,7 @@ static NSRect rectOf(NSDictionary *value) {
 
 - (void)mouseDown:(NSEvent *)event {
     self.pressed = [self itemAt:[self pointOf:event]];
+    if (self.pressed < 0) post((Packet){.kind = EVENT_MISS, .depth = [self.panel[@"depth"] unsignedIntValue]});
     self.needsDisplay = YES;
 }
 
@@ -207,7 +213,11 @@ static NSRect rectOf(NSDictionary *value) {
 }
 
 - (void)click:(NSInteger)index {
-    post(EVENT_CLICK, (int32_t)index, [self.panel[@"generation"] intValue]);
+    post((Packet){
+        .kind = EVENT_CLICK, .display = [self.panel[@"display"] unsignedIntValue],
+        .depth = [self.panel[@"depth"] unsignedIntValue], .index = (uint32_t)index,
+        .generation = [self.panel[@"generation"] unsignedIntValue],
+    });
 }
 
 - (void)drawSymbol:(NSDictionary *)content at:(NSPoint)origin size:(NSSize)size tint:(NSColor *)tint {
@@ -357,6 +367,19 @@ static void pump(CFRunLoopObserverRef ref, CFRunLoopActivity activity, void *con
     pumping = NO;
 }
 
+/// Closes every popover deeper than `depth`.
+void sbar_close_popups(uint32_t depth) {
+    @autoreleasepool {
+        while (popovers.count > depth) {
+            [popovers.lastObject close];
+            [popovers removeLastObject];
+        }
+        if (popovers.count || !outsideMonitor) return;
+        [NSEvent removeMonitor:outsideMonitor];
+        outsideMonitor = nil;
+    }
+}
+
 /// Starts AppKit and returns a descriptor that is readable while events wait, or -1.
 int32_t sbar_start(void) {
     @autoreleasepool {
@@ -366,6 +389,7 @@ int32_t sbar_start(void) {
             fcntl(ends[i], F_SETFL, O_NONBLOCK);
         }
         panels = [NSMutableDictionary dictionary];
+        popovers = [NSMutableArray array];
         [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         // Taking one event in the default mode adds AppKit's event source to it.
@@ -376,7 +400,7 @@ int32_t sbar_start(void) {
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopDefaultMode);
         screenToken = [NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil
-                    usingBlock:^(NSNotification *note) { post(EVENT_SCREENS, 0, 0); }];
+                    usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SCREENS}); }];
         return ends[0];
     }
 }
@@ -389,6 +413,7 @@ void sbar_stop(void) {
         CFRunLoopObserverInvalidate(observer);
         CFRelease(observer);
         observer = NULL;
+        sbar_close_popups(0);
         for (NSPanel *panel in panels.allValues) [panel close];
         panels = nil;
         close(ends[0]);
@@ -397,15 +422,11 @@ void sbar_stop(void) {
     }
 }
 
-/// Reads one event. Returns its kind, or 0 when none is waiting.
-int32_t sbar_read(int32_t *index, int32_t *generation) {
-    int32_t packet[3];
+/// Reads one event. Its kind is 0 when none is waiting.
+void sbar_read(Packet *packet) {
     ssize_t count;
-    do { count = read(ends[0], packet, sizeof packet); } while (count < 0 && errno == EINTR);
-    if (count != sizeof packet) return 0;
-    *index = packet[1];
-    *generation = packet[2];
-    return packet[0];
+    do { count = read(ends[0], packet, sizeof *packet); } while (count < 0 && errno == EINTR);
+    if (count != sizeof *packet) *packet = (Packet){0};
 }
 
 static NSDictionary *encodeRect(NSRect rect) {
@@ -463,6 +484,99 @@ void sbar_render(const uint8_t *bytes, size_t length) {
         view.blur.hidden = !blurred;
         view.panel = value;
         if (!panel.visible) [panel orderFrontRegardless];
+    }
+}
+
+@interface SbarPopupView : NSView
+@property NSDictionary *popup;
+@property NSTextField *text, *error;
+@property SbarView *list;
+@end
+
+@implementation SbarPopupView
+- (BOOL)isFlipped { return YES; }
+
+- (NSTextField *)addText:(NSColor *)tint {
+    NSTextField *field = [NSTextField wrappingLabelWithString:@""];
+    field.font = [NSFont systemFontOfSize:13];
+    field.textColor = tint;
+    [self addSubview:field];
+    return field;
+}
+
+- (instancetype)init {
+    self = [super initWithFrame:NSZeroRect];
+    self.text = [self addText:NSColor.labelColor];
+    self.error = [self addText:NSColor.systemRedColor];
+    self.list = [[SbarView alloc] initWithFrame:NSZeroRect];
+    self.list.hovered = self.list.pressed = -1;
+    [self addSubview:self.list];
+    return self;
+}
+
+/// Stacks the text, items and error, and returns the size that takes.
+- (NSSize)show:(NSDictionary *)popup {
+    const double padding = 16, spacing = 8, widest = 448;
+    self.popup = popup;
+    self.text.stringValue = popup[@"text"];
+    self.error.stringValue = popup[@"error"];
+    double width = 88, y = padding;
+    for (NSView *view in @[ self.text, self.list, self.error ]) {
+        NSSize size = NSMakeSize([popup[@"width"] doubleValue], [popup[@"height"] doubleValue]);
+        if (view != self.list) {
+            NSTextField *field = (NSTextField *)view;
+            size = field.stringValue.length
+                ? ceiled([field.cell cellSizeForBounds:NSMakeRect(0, 0, widest, CGFLOAT_MAX)]) : NSZeroSize;
+        }
+        view.hidden = size.height <= 0;
+        if (view.hidden) continue;
+        if (y > padding) y += spacing;
+        view.frame = NSMakeRect(padding, y, size.width, size.height);
+        width = MAX(width, size.width);
+        y += size.height;
+    }
+    self.list.panel = popup;
+    return NSMakeSize(width + padding * 2, y + padding);
+}
+@end
+
+void sbar_show_popup(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSDictionary *popup = parse(bytes, length);
+        NSUInteger depth = [popup[@"depth"] unsignedIntegerValue];
+        if (!depth || depth > popovers.count + 1) return;
+        SbarView *owner = depth == 1 ? panels[popup[@"display"]].contentView.subviews.lastObject
+            : ((SbarPopupView *)popovers[depth - 2].contentViewController.view).list;
+        NSRect anchor = NSZeroRect;
+        for (NSDictionary *item in owner.panel[@"items"]) {
+            if ([item[@"index"] isEqual:popup[@"anchor"]]) anchor = rectOf(item[@"frame"]);
+        }
+        if (NSIsEmptyRect(anchor)) return;
+
+        BOOL open = depth <= popovers.count;
+        NSPopover *popover = open ? popovers[depth - 1] : [NSPopover new];
+        if (!open) {
+            popover.contentViewController = [NSViewController new];
+            popover.contentViewController.view = [SbarPopupView new];
+            // The app decides when to close, so that clicking an open popover's item closes it.
+            popover.behavior = NSPopoverBehaviorApplicationDefined;
+            [popovers addObject:popover];
+        }
+        SbarPopupView *view = (SbarPopupView *)popover.contentViewController.view;
+        // Leaving an unchanged popover alone keeps any text selected in it.
+        if (![view.popup isEqual:popup]) popover.contentSize = [view show:popup];
+        if (open) {
+            if (!NSEqualRects(popover.positioningRect, anchor)) popover.positioningRect = anchor;
+            return;
+        }
+        // Items are in a flipped view, where the maximum y edge is the bottom.
+        [popover showRelativeToRect:anchor ofView:owner
+                      preferredEdge:[popup[@"above"] boolValue] ? NSRectEdgeMinY : NSRectEdgeMaxY];
+        if (outsideMonitor) return;
+        // This sees only clicks in other applications.
+        outsideMonitor = [NSEvent
+            addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                          handler:^(NSEvent *event) { post((Packet){.kind = EVENT_MISS}); }];
     }
 }
 
