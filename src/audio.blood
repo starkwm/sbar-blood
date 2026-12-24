@@ -1,0 +1,101 @@
+/// How audio device and microphone items look, and what muting a microphone means.
+namespace sbar
+
+/// What to restore an input to that was muted by setting its level to 0.
+@derive(Copy, Eq, Show)
+pub struct SavedLevel { pub device: u32, pub level: f64 }
+
+fn present_audio_device(item: Item, settings: AudioDeviceSettings, device: AudioDevice, mut fields: Vec<Field>) -> Look {
+    let side = if settings.input { "Input" } else { "Output" }
+    let name = if device is .Named(found) { found.clone() } else { "" }
+    let status = match device {
+        .Named(_) => "available"
+        .Disconnected => "disconnected"
+        .Unavailable => "unavailable"
+    }
+    fields.push(Field { name: "name", value: name.clone() })
+    fields.push(Field { name: "status", value: status })
+    fields.push(flag("available", device is .Named(_)))
+
+    let (text, label, appearance, standard): (str, str, Appearance, str) = match device {
+        .Named(_) => {
+            let symbol = if settings.input { settings.input_symbol.clone() } else { settings.output_symbol.clone() }
+            let standard = if settings.input { "mic.fill" } else { "speaker.wave.2.fill" }
+            (tidy(name), "$side: ${tidy(name)}", Appearance { symbol, tint: settings.available_tint.clone() }, standard)
+        }
+        .Disconnected => {
+            let text = if settings.input { "No input" } else { "No output" }
+            (text.clone(), text, settings.disconnected.clone(), if settings.input { "mic.slash" } else { "speaker.slash" })
+        }
+        .Unavailable => ("$side unavailable", "$side unavailable", settings.unavailable.clone(), "exclamationmark.triangle")
+    }
+    Look {
+        text
+        label
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_disconnected && device == .Disconnected
+    }
+}
+
+/// Whether `App.dispatch` accepts `name`. Actions accept all but `status`.
+pub fn is_microphone_operation(name: str) -> bool {
+    match name {
+        "status" | "mute" | "unmute" | "toggle" => true
+        _ => false
+    }
+}
+
+/// Without a mute control, a level of 0 that can be changed counts as muted.
+pub fn Microphone.is_muted(found: Microphone) -> bool { found.muted ?? (found.can_set_level && found.level == .Some(0.0)) }
+
+priv fn Microphone.percentage(found: Microphone) -> Option<i64> {
+    if found.level is .Some(level) { .Some(std.f64.round(level * 100.0).to_i64()) } else { .None }
+}
+
+priv fn microphone_status(microphone: Option<Microphone>) -> str {
+    let .Some(found) = microphone else { return "unavailable" }
+    if found.is_muted() { "muted" } else if found.can_mute || found.can_set_level { "available" } else { "fixed" }
+}
+
+fn present_microphone(item: Item, settings: MicrophoneSettings, microphone: Option<Microphone>, mut fields: Vec<Field>) -> Look {
+    let status = microphone_status(microphone)
+    let level: Option<i64> = if microphone is .Some(found) { found.percentage() } else { .None }
+    let name = if microphone is .Some(found) { found.name.clone() } else { "" }
+    fields.push(Field { name: "name", value: name.clone() })
+    fields.push(Field { name: "level", value: if level is .Some(n) { "$n" } else { "" } })
+    fields.push(flag("muted", status == "muted"))
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(flag("available", microphone.is_some()))
+
+    let (appearance, standard): (Appearance, str) = match status {
+        "available" => (settings.available.clone(), "mic.fill")
+        "muted" => (settings.muted.clone(), "mic.slash.fill")
+        "fixed" => (settings.fixed.clone(), "mic.fill")
+        _ => (settings.unavailable.clone(), "mic.slash")
+    }
+    let text = match status {
+        "unavailable" => "No input"
+        "muted" => "Microphone muted"
+        _ => if level is .Some(n) { "Microphone $n%" } else { "Microphone on" }
+    }
+    Look {
+        text: text.clone()
+        label: if microphone.is_some() { "$text, $name" } else { text }
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_unavailable && microphone.is_none()
+    }
+}
+
+/// The input as `sbar microphone` reports it.
+pub fn microphone_to_json(microphone: Option<Microphone>) -> std.json.Value {
+    let level: Option<i64> = if microphone is .Some(found) { found.percentage() } else { .None }
+    let status = microphone_status(microphone)
+    let out = std.json.object()
+    out.push("status", .Str { value: status.clone() })
+    out.push("muted", .Bool { value: status == "muted" })
+    out.push("level", if level is .Some(n) { std.json.Value.from_i64(n) } else { .Null })
+    out.push("name", if microphone is .Some(found) { .Str { value: found.name.clone() } } else { .Null })
+    out.finish()
+}

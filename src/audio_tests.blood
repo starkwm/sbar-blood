@@ -1,0 +1,46 @@
+namespace sbar
+
+test "an audio device shows its name, or that it is missing" {
+    provide { fake.Bar } {
+        let input = ",\"audioDevice\":{\"device\":\"input\",\"hideWhenDisconnected\":true,\"symbols\":{\"output\":\"o\",\"input\":\"i\"},\"tints\":{\"available\":\"#111111\"}}"
+        let output = look("audioDevice", "", .AudioDevice(.Named("Studio  Display")))?
+        assert output.text == "Studio Display"
+        assert output.label == "Output: Studio Display"
+        assert name_of(output) == "speaker.wave.2.fill"
+        assert look("audioDevice", "", .AudioDevice(.Named("")))?.text == "Unnamed device"
+        assert look("audioDevice", "", .AudioDevice(.Disconnected))?.text == "No output"
+        let named = look("audioDevice", input, .AudioDevice(.Named("Mic")))?
+        assert name_of(named) == "i"
+        assert named.tint == .Some("#111111")
+        let missing = look("audioDevice", input, .AudioDevice(.Disconnected))?
+        assert missing.text == "No input"
+        assert name_of(missing) == "mic.slash"
+        assert missing.hidden
+        let failed = look("audioDevice", input, .AudioDevice(.Unavailable))?
+        assert failed.text == "Input unavailable"
+        assert !failed.hidden
+        assert look("audioDevice", ",\"text\":\"{{#available}}{{name}}{{/available}}{{status}}\"", .AudioDevice(.Disconnected))?.text == "disconnected"
+    }
+}
+
+test "a microphone is muted by its control or a level of zero, or fixed without either" {
+    provide { fake.Bar } {
+        let mic = Microphone { device: 1, name: "Mic", level: .Some(0.604), can_set_level: true }
+        let states: Vec<(Option<Microphone>, str, str)> = [
+            (.Some(mic.clone()), "Microphone 60%", "mic.fill"),
+            (.Some(Microphone { device: 1, name: "Mic", level: .Some(0.0), can_set_level: true }), "Microphone muted", "mic.slash.fill"),
+            (.Some(Microphone { device: 1, name: "Mic", level: .Some(0.0), muted: .Some(false), can_mute: true, can_set_level: true }), "Microphone 0%", "mic.fill"),
+            (.Some(Microphone { device: 1, name: "Mic" }), "Microphone on", "mic.fill"),
+            (.None, "No input", "mic.slash"),
+        ]
+        for (found, text, symbol) in states {
+            let shown = look("microphone", ",\"microphone\":{\"hideWhenUnavailable\":true}", .Microphone(found.clone()))?
+            assert shown.text == text
+            assert name_of(shown) == symbol
+            assert shown.hidden == found.is_none()
+        }
+        assert look("microphone", "", .Microphone(.Some(mic)))?.label == "Microphone 60%, Mic"
+        let text = ",\"text\":\"{{name}} {{level}} {{status}}{{#muted}} muted{{/muted}}\""
+        assert look("microphone", text, .Microphone(.Some(Microphone { device: 1, name: "Mic" })))?.text == "Mic  fixed"
+    }
+}

@@ -217,3 +217,25 @@ test "active pomodoro items share their settings, and must agree" {
         assert config.pomodoro == .Some(PomodoroRules { timing: PomodoroTiming { focus_minutes: 50 }, sound: true })
     }
 }
+
+test "decode checks Bluetooth, audio device, microphone and keep awake settings" {
+    provide { fake.Bar } {
+        assert settings_error("bluetooth", "\"lowBatteryThreshold\":0") == "items.left[0].bluetooth.lowBatteryThreshold: Must be between 1 and 100."
+        assert settings_error("bluetooth", "\"symbols\":{\"lowBattery\":\"x\"}")
+            == "items.left[0].bluetooth.symbols.lowBattery: Unknown Bluetooth symbol key."
+        assert settings_error("bluetooth", "\"labels\":{}").contains("was removed")
+        assert settings_error("audioDevice", "\"device\":\"alerts\"") == "items.left[0].audioDevice.device: Unexpected value 'alerts'."
+        assert settings_error("audioDevice", "\"tints\":{\"output\":\"#111111\"}")
+            == "items.left[0].audioDevice.tints.output: Unknown audio device status."
+        assert settings_error("microphone", "\"tints\":{\"on\":\"#111111\"}") == "items.left[0].microphone.tints.on: Unknown microphone status."
+        assert settings_error("keepAwake", "\"duration\":\"25h\"")
+            == "items.left[0].keepAwake.duration: Expected hours and minutes such as 15m, 1h, or 1h30m, up to 24h."
+        for (kind, value) in [("microphone", "status"), ("keepAwake", "start:1d")] {
+            let action = "{\"kind\":\"$kind\",\"value\":\"$value\"}"
+            assert item_error("{\"id\":\"a\",\"type\":\"text\",\"primaryAction\":$action}").starts_with("items.left[0].primaryAction.value: Expected")
+        }
+        let first = "{\"id\":\"a\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"1h\"}}"
+        let other = "{\"id\":\"b\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"2h\"}}"
+        assert item_error("$first,$other") == "keepAwake.duration: Conflicting values in items 'a' and 'b'."
+    }
+}

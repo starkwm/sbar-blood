@@ -1,0 +1,43 @@
+namespace sbar
+
+priv fn devices(found: Vec<(str, str, Option<i64>)>) -> Reading {
+    .Bluetooth(Bluetooth {
+        status: .Connected
+        devices: [BluetoothDevice { address: address.clone(), name: name.clone(), battery } for (address, name, battery) in found]
+    })
+}
+
+test "Bluetooth lists its devices by name, or says why there are none" {
+    provide { fake.Bar } {
+        let shown = look("bluetooth", "", devices([("b", "Mouse", .None), ("a", " \n", .None), ("c", "Magic  Keyboard", .None)]))?
+        assert shown.text == "Unnamed device connected, Magic Keyboard connected, Mouse connected"
+        assert shown.label == shown.text
+        let states: Vec<(BluetoothStatus, str, str)> = [
+            (.On, "Bluetooth on", "antenna.radiowaves.left.and.right"),
+            (.Off, "Bluetooth off", "antenna.radiowaves.left.and.right.slash"),
+            (.Unauthorized, "Bluetooth access denied", "exclamationmark.triangle"),
+            (.Unavailable, "Bluetooth unavailable", "exclamationmark.triangle"),
+        ]
+        for (status, text, symbol) in states {
+            let state = look("bluetooth", ",\"bluetooth\":{\"hideWhenDisconnected\":true}", .Bluetooth(Bluetooth { status }))?
+            assert state.text == text
+            assert name_of(state) == symbol
+            // A problem stays in sight.
+            assert state.hidden == (status == .On || status == .Off)
+        }
+    }
+}
+
+test "the lowest Bluetooth battery sets the color, and lists show each level" {
+    provide { fake.Bar } {
+        let text = "{{#devices}}{{index}}/{{total}} {{name}}{{#battery}} {{battery}}%{{/battery}}{{#lowBattery}}!{{/lowBattery}}{{#separator}}, {{/separator}}{{/devices}}{{^devices}}{{value}}{{/devices}} {{lowestBatteryName}}{{lowestBattery}}"
+        let settings = ",\"text\":\"$text\",\"bluetooth\":{\"lowBatteryThreshold\":15,\"tints\":{\"connected\":\"#111111\",\"lowBattery\":\"#222222\"}}"
+        let low = look("bluetooth", settings, devices([("a", "Pad", .None), ("b", "Mouse", .Some(80)), ("c", "Keys", .Some(15))]))?
+        assert low.text == "1/3 Keys 15%!, 2/3 Mouse 80%, 3/3 Pad Keys15"
+        assert low.label == "Keys connected, Mouse connected, Pad connected"
+        assert low.tint == .Some("#222222")
+        let fine = look("bluetooth", settings, devices([("c", "Keys", .Some(16))]))?
+        assert fine.tint == .Some("#111111")
+        assert look("bluetooth", settings, .Bluetooth(Bluetooth { status: .On }))?.text == "Bluetooth on "
+    }
+}

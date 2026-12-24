@@ -1,0 +1,67 @@
+/// How Bluetooth items look, with sbar's default symbols and wording.
+namespace sbar
+
+/// `name` on one line, or a stand-in for a blank one.
+priv fn tidy(name: str) -> str {
+    let line = std.text.join(std.text.split_whitespace(name), " ")
+    if line.is_empty() { "Unnamed device" } else { line }
+}
+
+/// The device with the least battery, among those that report theirs.
+priv fn lowest(devices: Vec<BluetoothDevice>) -> Option<BluetoothDevice> {
+    let found: Option<BluetoothDevice> = .None
+    for device in devices {
+        let .Some(level) = device.battery else { continue }
+        if found is .Some(least) && (least.battery ?? 0) <= level { continue }
+        found = .Some(device.clone())
+    }
+    found
+}
+
+fn present_bluetooth(item: Item, settings: BluetoothSettings, bluetooth: Bluetooth, mut fields: Vec<Field>, mut entries: Vec<Entry>) -> Look {
+    let slashed = "antenna.radiowaves.left.and.right.slash"
+    let (status, label, appearance, standard): (str, str, Appearance, str) = match bluetooth.status {
+        .On => ("on", "on", settings.on.clone(), "antenna.radiowaves.left.and.right")
+        .Connected => ("connected", "connected", settings.connected.clone(), "antenna.radiowaves.left.and.right")
+        .Off => ("off", "off", settings.off.clone(), slashed)
+        .Unauthorized => ("unauthorized", "access denied", settings.unauthorized.clone(), "exclamationmark.triangle")
+        .Unavailable => ("unavailable", "unavailable", settings.unavailable.clone(), "exclamationmark.triangle")
+    }
+    let devices = bluetooth.devices.clone()
+    devices.sort_by { a, b => if a.name == b.name { a.address.cmp(b.address) } else { a.name.cmp(b.name) } }
+    let shown: Vec<str> = []
+    for index in 0..devices.len() {
+        let device = devices[index]
+        let name = tidy(device.name)
+        shown.push("$name connected")
+        entries.push(Entry {
+            fields: [
+                Field { name: "name", value: name.clone() },
+                Field { name: "deviceId", value: device.address.clone() },
+                Field { name: "index", value: "${index + 1}" },
+                Field { name: "value", value: "$name connected" },
+                Field { name: "battery", value: if device.battery is .Some(n) { "$n" } else { "" } },
+                flag("lowBattery", (device.battery ?? 101) <= settings.low_threshold),
+            ]
+        })
+    }
+    let least = lowest(devices)
+    let least_level: Option<i64> = if least is .Some(device) { device.battery } else { .None }
+    fields.push(Field { name: "status", value: status })
+    fields.push(Field { name: "names", value: std.text.join([device.name.clone() for device in devices], ", ") })
+    fields.push(Field { name: "count", value: "${devices.len()}" })
+    fields.push(Field { name: "total", value: "${devices.len()}" })
+    fields.push(flag("connected", bluetooth.status == .Connected))
+    fields.push(Field { name: "lowestBattery", value: if least_level is .Some(n) { "$n" } else { "" } })
+    fields.push(Field { name: "lowestBatteryName", value: if least is .Some(device) { device.name.clone() } else { "" } })
+
+    let text = if shown.is_empty() { "Bluetooth $label" } else { std.text.join(shown, ", ") }
+    let low = (least_level ?? 101) <= settings.low_threshold
+    Look {
+        text: text.clone()
+        label: text
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: if low && settings.low_tint.is_some() { settings.low_tint.clone() } else { appearance.tint.clone() }
+        hidden: settings.hide_when_disconnected && (bluetooth.status == .On || bluetooth.status == .Off)
+    }
+}

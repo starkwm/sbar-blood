@@ -16,13 +16,13 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
-pub enum ActionKind { Command, Url, Application, Pomodoro }
+pub enum ActionKind { Command, Url, Application, Pomodoro, KeepAwake, Microphone }
 
 @derive(Eq, Show)
 pub struct Action { pub kind: ActionKind, pub value: str }
@@ -201,6 +201,53 @@ pub struct PomodoroSettings {
     pub show_symbol: bool = true
 }
 
+@derive(Eq, Show)
+pub struct BluetoothSettings {
+    pub on: Appearance = Appearance {}
+    pub off: Appearance = Appearance {}
+    pub connected: Appearance = Appearance {}
+    pub unauthorized: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub low_tint: Option<str> = .None
+    pub low_threshold: i64 = 20
+    pub show_symbol: bool = true
+    pub hide_when_disconnected: bool = false
+}
+
+@derive(Eq, Show)
+pub struct AudioDeviceSettings {
+    /// Shows the default input rather than the output.
+    pub input: bool = false
+    pub output_symbol: Option<Symbol> = .None
+    pub input_symbol: Option<Symbol> = .None
+    pub available_tint: Option<str> = .None
+    pub disconnected: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_disconnected: bool = false
+}
+
+@derive(Eq, Show)
+pub struct MicrophoneSettings {
+    pub available: Appearance = Appearance {}
+    pub muted: Appearance = Appearance {}
+    pub fixed: Appearance = Appearance {}
+    pub unavailable: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_unavailable: bool = false
+}
+
+/// As with the timer, every item controls the same session.
+@derive(Eq, Show)
+pub struct KeepAwakeSettings {
+    pub minutes: Option<i64> = .None
+    pub display: Option<bool> = .None
+    pub on: Appearance = Appearance {}
+    pub off: Appearance = Appearance {}
+    pub show_symbol: bool = true
+    pub hide_when_off: bool = false
+}
+
 /// What a Space is called instead of its number.
 @derive(Eq, Show)
 pub enum SpaceName { Number, Text(str), Symbol(Symbol) }
@@ -236,6 +283,10 @@ pub enum Settings {
     Weather(WeatherSettings)
     Pomodoro(PomodoroSettings)
     Spaces(SpacesSettings)
+    Bluetooth(BluetoothSettings)
+    AudioDevice(AudioDeviceSettings)
+    Microphone(MicrophoneSettings)
+    KeepAwake(KeepAwakeSettings)
 }
 
 @derive(Copy, Eq, Show)
@@ -314,6 +365,8 @@ pub struct Configuration {
     pub items: Vec<Item>
     /// Set when an active item shows the timer.
     pub pomodoro: Option<PomodoroRules> = .None
+    /// Set when an active item controls keep awake.
+    pub keep_awake: Option<KeepAwakeRules> = .None
     /// The JSON it came from, for `query`.
     pub source: std.json.Value
 }
@@ -323,8 +376,14 @@ pub fn Item.opens_popup(item: Item) -> bool { item.kind == .Popup || (item.popup
 
 /// What a click does, apart from opening a popover.
 pub fn Item.click_action(item: Item) -> Option<Action> {
-    if item.action.is_some() || item.kind != .Pomodoro || item.popup.is_some() { return item.action.clone() }
-    .Some(Action { kind: .Pomodoro, value: "toggle" })
+    if item.action.is_some() || item.popup.is_some() { return item.action.clone() }
+    let kind = match item.kind {
+        .Pomodoro => ActionKind.Pomodoro
+        .KeepAwake => ActionKind.KeepAwake
+        .Microphone => ActionKind.Microphone
+        _ => return .None
+    }
+    .Some(Action { kind, value: "toggle" })
 }
 
 /// Whether the item and everything it is nested in are enabled.
@@ -370,6 +429,7 @@ pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { C
     decode_items(sections, "right", "items.right", .Right, .None, 0, mut items)?
     let config = Configuration { bar, theme, items, source: root }
     config.pomodoro = config.pomodoro_rules()?
+    config.keep_awake = config.keep_awake_rules()?
     config
 }
 
@@ -386,18 +446,35 @@ priv fn Configuration.pomodoro_rules(config: Configuration) -> Option<PomodoroRu
     if found.is_empty() { return .None }
     .Some(PomodoroRules {
         timing: PomodoroTiming {
-            focus_minutes: (agreed("focusMinutes", ids, [each.focus_minutes for each in found])? ?? 25).to_u64()
-            short_break_minutes: (agreed("shortBreakMinutes", ids, [each.short_break_minutes for each in found])? ?? 5).to_u64()
-            long_break_minutes: (agreed("longBreakMinutes", ids, [each.long_break_minutes for each in found])? ?? 15).to_u64()
-            cycles_before_long_break: (agreed("cyclesBeforeLongBreak", ids, [each.cycles_before_long_break for each in found])? ?? 4).to_u64()
+            focus_minutes: (agreed("pomodoro.focusMinutes", ids, [each.focus_minutes for each in found])? ?? 25).to_u64()
+            short_break_minutes: (agreed("pomodoro.shortBreakMinutes", ids, [each.short_break_minutes for each in found])? ?? 5).to_u64()
+            long_break_minutes: (agreed("pomodoro.longBreakMinutes", ids, [each.long_break_minutes for each in found])? ?? 15).to_u64()
+            cycles_before_long_break: (agreed("pomodoro.cyclesBeforeLongBreak", ids, [each.cycles_before_long_break for each in found])? ?? 4).to_u64()
         }
-        auto_start: agreed("autoStart", ids, [each.auto_start for each in found])? ?? false
-        sound: agreed("sound", ids, [each.sound for each in found])? ?? false
+        auto_start: agreed("pomodoro.autoStart", ids, [each.auto_start for each in found])? ?? false
+        sound: agreed("pomodoro.sound", ids, [each.sound for each in found])? ?? false
     })
 }
 
-/// The value of the setting `name` that the items `ids` share.
-priv fn agreed<T: Copy + Eq>(name: str, ids: Vec<str>, values: Vec<Option<T>>) -> Option<T> fails { ConfigError } {
+/// Combines the keep awake settings of the active items, which must agree.
+priv fn Configuration.keep_awake_rules(config: Configuration) -> Option<KeepAwakeRules> fails { ConfigError } {
+    let ids: Vec<str> = []
+    let found: Vec<KeepAwakeSettings> = []
+    for i in 0..config.items.len() {
+        if config.items[i].settings is .KeepAwake(settings) && config.is_active(i) {
+            ids.push(config.items[i].id.clone())
+            found.push(settings.clone())
+        }
+    }
+    if found.is_empty() { return .None }
+    .Some(KeepAwakeRules {
+        minutes: agreed("keepAwake.duration", ids, [each.minutes for each in found])?
+        display: agreed("keepAwake.display", ids, [each.display for each in found])? ?? false
+    })
+}
+
+/// The value of the setting at `path` that the items `ids` share.
+priv fn agreed<T: Copy + Eq>(path: str, ids: Vec<str>, values: Vec<Option<T>>) -> Option<T> fails { ConfigError } {
     let first: Option<u64> = .None
     for i in 0..values.len() {
         if values[i].is_none() { continue }
@@ -406,7 +483,7 @@ priv fn agreed<T: Copy + Eq>(name: str, ids: Vec<str>, values: Vec<Option<T>>) -
             continue
         }
         if values[at] != values[i] {
-            fail invalid("pomodoro.$name", "Conflicting values in items '${ids[at]}' and '${ids[i]}'.")
+            fail invalid(path, "Conflicting values in items '${ids[at]}' and '${ids[i]}'.")
         }
     }
     if first is .Some(at) { values[at].clone() } else { .None }
@@ -563,13 +640,16 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "weather" => ItemType.Weather
         "pomodoro" => ItemType.Pomodoro
         "spaces" => ItemType.Spaces
+        "bluetooth" => ItemType.Bluetooth
+        "audioDevice" => ItemType.AudioDevice
+        "microphone" => ItemType.Microphone
+        "keepAwake" => ItemType.KeepAwake
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
         "secondaryAction", "plugin",
         "frontApplication", "yabai", "aerospace",
-        "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal",
-        "microphone", "reminders", "calendar", "mail", "agentActivity", "vpn",
+        "privacy", "inputSource", "thermal", "reminders", "calendar", "mail", "agentActivity", "vpn",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -582,7 +662,10 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         }
         text = .Some(Template.parse(source, kind, "$path.text")?)
     }
-    for key in ["command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather", "pomodoro", "spaces"] {
+    for key in [
+        "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
+        "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake",
+    ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
     if kind != .Group {
@@ -770,6 +853,10 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Weather => ("weather", [])
         .Pomodoro => ("pomodoro", [])
         .Spaces => ("spaces", ["format", "labels", "showValue"])
+        .Bluetooth => ("bluetooth", ["showName", "showLabel", "labels"])
+        .AudioDevice => ("audioDevice", ["showLabel", "labels"])
+        .Microphone => ("microphone", [])
+        .KeepAwake => ("keepAwake", [])
         _ => return .None
     }
     let path = "$item_path.$key"
@@ -801,6 +888,10 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Weather => .Weather(decode_weather_settings(value, path)?)
         .Pomodoro => .Pomodoro(decode_pomodoro(value, path)?)
         .Spaces => .Spaces(decode_spaces(value, path)?)
+        .Bluetooth => .Bluetooth(decode_bluetooth(value, path)?)
+        .AudioDevice => .AudioDevice(decode_audio_device(value, path)?)
+        .Microphone => .Microphone(decode_microphone(value, path)?)
+        .KeepAwake => .KeepAwake(decode_keep_awake(value, path)?)
         _ => .Command(decode_command(value, path)?)
     }
 }
@@ -1016,6 +1107,73 @@ priv fn decode_pomodoro(value: std.json.Value, path: str) -> PomodoroSettings fa
     }
 }
 
+priv fn decode_bluetooth(value: std.json.Value, path: str) -> BluetoothSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["on", "off", "connected", "unauthorized", "unavailable"], "Unknown Bluetooth symbol key.")?
+    looks.check_tints(["on", "off", "connected", "unauthorized", "unavailable", "lowBattery"], "Unknown Bluetooth status.")?
+    BluetoothSettings {
+        on: looks.appearance("on")?
+        off: looks.appearance("off")?
+        connected: looks.appearance("connected")?
+        unauthorized: looks.appearance("unauthorized")?
+        unavailable: looks.appearance("unavailable")?
+        low_tint: looks.tint("lowBattery")?
+        low_threshold: whole(value, path, "lowBatteryThreshold", 1, 100)? ?? 20
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_disconnected: boolean(value, path, "hideWhenDisconnected")? ?? false
+    }
+}
+
+priv fn decode_audio_device(value: std.json.Value, path: str) -> AudioDeviceSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["output", "input", "disconnected", "unavailable"], "Unknown audio device symbol key.")?
+    looks.check_tints(["available", "disconnected", "unavailable"], "Unknown audio device status.")?
+    AudioDeviceSettings {
+        input: choice(value, path, "device", ["output", "input"])? == .Some("input")
+        output_symbol: looks.symbol("output")?
+        input_symbol: looks.symbol("input")?
+        available_tint: looks.tint("available")?
+        disconnected: looks.appearance("disconnected")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_disconnected: boolean(value, path, "hideWhenDisconnected")? ?? false
+    }
+}
+
+priv fn decode_microphone(value: std.json.Value, path: str) -> MicrophoneSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let states: Vec<str> = ["available", "muted", "fixed", "unavailable"]
+    looks.check_symbols(states, "Unknown microphone symbol key.")?
+    looks.check_tints(states, "Unknown microphone status.")?
+    MicrophoneSettings {
+        available: looks.appearance("available")?
+        muted: looks.appearance("muted")?
+        fixed: looks.appearance("fixed")?
+        unavailable: looks.appearance("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_unavailable: boolean(value, path, "hideWhenUnavailable")? ?? false
+    }
+}
+
+priv fn decode_keep_awake(value: std.json.Value, path: str) -> KeepAwakeSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["on", "off"], "Unknown keep awake symbol key.")?
+    looks.check_tints(["on", "off"], "Unknown keep awake status.")?
+    let minutes: Option<i64> = .None
+    if string(value, path, "duration")? is .Some(text) {
+        minutes = parse_minutes(text)
+        if minutes.is_none() { fail invalid("$path.duration", DURATION_USE) }
+    }
+    KeepAwakeSettings {
+        minutes
+        display: boolean(value, path, "display")?
+        on: looks.appearance("on")?
+        off: looks.appearance("off")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_off: boolean(value, path, "hideWhenOff")? ?? false
+    }
+}
+
 priv fn decode_spaces(value: std.json.Value, path: str) -> SpacesSettings fails { ConfigError } {
     let looks = decode_looks(value, path)?
     let names: Vec<SpaceName> = []
@@ -1054,6 +1212,8 @@ priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fa
         .Some("url") => ActionKind.Url
         .Some("application") => ActionKind.Application
         .Some("pomodoro") => ActionKind.Pomodoro
+        .Some("keepAwake") => ActionKind.KeepAwake
+        .Some("microphone") => ActionKind.Microphone
         .Some(other) => fail unsupported("$path.kind", "The action '$other'")
         .None => fail invalid("$path.kind", "Required value is missing.")
     }
@@ -1062,6 +1222,12 @@ priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fa
     }
     if kind == .Pomodoro && (text == "status" || !is_pomodoro_operation(text)) {
         fail invalid("$path.value", "Expected start, pause, resume, toggle, reset, or skip.")
+    }
+    if kind == .KeepAwake && parse_keep_awake(text).is_none() {
+        fail invalid("$path.value", "Expected start, stop, toggle, or start: with a duration such as start:1h.")
+    }
+    if kind == .Microphone && (text == "status" || !is_microphone_operation(text)) {
+        fail invalid("$path.value", "Expected mute, unmute, or toggle.")
     }
     .Some(Action { kind, value: text })
 }

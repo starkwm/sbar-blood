@@ -1,0 +1,37 @@
+namespace sbar
+
+test "durations are hours and minutes up to a day" {
+    let valid: Vec<(str, i64)> = [("15m", 15), ("1h", 60), ("1h30m", 90), ("24h", 1440), ("1440m", 1440), ("0h5m", 5)]
+    for (text, minutes) in valid { assert parse_minutes(text) == .Some(minutes) }
+    for text in ["", "0m", "15", "h", "1h1h", "30m1h", "5m5m", "24h1m", "1441m", "100h", "00001m", "1h30", "1 h", "-1m", "1s"] {
+        assert parse_minutes(text) == .None
+    }
+    assert parse_keep_awake("start:1h30m") == .Some(KeepAwakeRequest { operation: .Start, minutes: .Some(90) })
+    assert parse_keep_awake("toggle") == .Some(KeepAwakeRequest { operation: .Toggle })
+    for action in ["status", "start:", "start:1d", "stop:1h", "on"] { assert parse_keep_awake(action) == .None }
+}
+
+priv fn after_start(minutes: Option<i64>, elapsed: i64) -> KeepAwake {
+    let session = KeepAwake { rules: KeepAwakeRules {} }
+    session.start(minutes, 5000)
+    let _ = session.reconcile(5000 + elapsed)
+    session
+}
+
+test "the time left is rounded up to the minute" {
+    provide { fake.Bar } {
+        let steps: Vec<(i64, i64, str)> = [(65, 0, "1h 5m"), (65, 1000, "1h 5m"), (65, 60_000, "1h 4m"), (60, 0, "1h"), (1, 59_999, "1m")]
+        for (minutes, elapsed, text) in steps {
+            let shown = look("keepAwake", "", .KeepAwake(after_start(.Some(minutes), elapsed)))?
+            assert shown.text == text
+            assert shown.label == "Keeping the Mac awake, $text left"
+            assert name_of(shown) == "cup.and.saucer.fill"
+        }
+        let endless = look("keepAwake", ",\"text\":\"{{#indefinite}}on{{/indefinite}}{{remaining}}\"", .KeepAwake(after_start(.None, 0)))?
+        assert endless.text == "on"
+        assert endless.label == "Keeping the Mac awake until turned off"
+        let off = look("keepAwake", ",\"keepAwake\":{\"hideWhenOff\":true}", .KeepAwake(after_start(.Some(1), 60_000)))?
+        assert off.label == "Keep awake off"
+        assert off.hidden
+    }
+}

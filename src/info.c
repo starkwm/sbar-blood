@@ -6,4 +6,6 @@ __attribute__((used, section("__TEXT,__info_plist"))) static const char info_pli
     "<plist version=\"1.0\"><dict>\n"
     "<key>CFBundleIdentifier</key><string>dev.starkwm.sbar-blood</string>\n"
     "<key>CFBundleName</key><string>sbar</string>\n"
+    "<key>NSBluetoothAlwaysUsageDescription</key>"
+    "<string>sbar shows Bluetooth power status and the names of connected devices in your bar.</string>\n"
     "</dict></plist>\n";

@@ -58,6 +58,12 @@ pub enum Reading {
     Weather { reading: WeatherReading, stale: bool }
     Pomodoro(Pomodoro)
     Spaces(skylight.types.SpaceSnapshot)
+    Bluetooth(Bluetooth)
+    /// Whichever of the two the item is for.
+    AudioDevice(AudioDevice)
+    /// `.None` without an input.
+    Microphone(Option<Microphone>)
+    KeepAwake(KeepAwake)
 }
 
 pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
@@ -70,6 +76,8 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         return present_throughput(item, settings, if reading is .Throughput(found) { found.clone() } else { [] })
     }
     let fields: Vec<Field> = [Field { name: "id", value: item.id.clone() }]
+    // What a list in the item's text repeats for.
+    let entries: Vec<Entry> = []
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
         .None => false
@@ -93,6 +101,26 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         }
         .Pomodoro(settings) => if reading is .Pomodoro(timer) {
             present_pomodoro(item, settings, timer, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Bluetooth(settings) => if reading is .Bluetooth(bluetooth) {
+            present_bluetooth(item, settings, bluetooth, mut fields, mut entries)
+        } else {
+            present_missing(item)
+        }
+        .AudioDevice(settings) => if reading is .AudioDevice(device) {
+            present_audio_device(item, settings, device, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .Microphone(settings) => if reading is .Microphone(found) {
+            present_microphone(item, settings, found, mut fields)
+        } else {
+            present_missing(item)
+        }
+        .KeepAwake(settings) => if reading is .KeepAwake(session) {
+            present_keep_awake(item, settings, session, mut fields)
         } else {
             present_missing(item)
         }
@@ -120,7 +148,7 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     let .Some(template) = item.text else { return look }
 
     fields.push(Field { name: "value", value: look.text.clone() })
-    let rendered = template.render(fields)
+    let rendered = template.render_list(fields, false, entries)
     if template.has_symbol() && !rendered.symbol { look.symbol = .None }
     if !described { look.label = rendered.text.clone() }
     look.text = rendered.text.clone()

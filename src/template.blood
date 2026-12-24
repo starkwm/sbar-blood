@@ -1,7 +1,7 @@
 /// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
 /// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space and
-/// `{{#transfers}}..{{/transfers}}` for download and upload, with `{{#separator}}..{{/separator}}`
-/// between them.
+/// `{{#transfers}}..{{/transfers}}` for download and upload, and `{{#devices}}..{{/devices}}` for every
+/// Bluetooth device, with `{{#separator}}..{{/separator}}` between them.
 namespace sbar
 
 @derive(Eq, Show)
@@ -32,7 +32,7 @@ priv const SEPARATOR_USE: str = "Use {{#separator}}...{{/separator}} inside a co
 priv const LIST_USE: str = "Use collections as sections without a comparison. Collection sections cannot nest."
 
 /// Whether the field is a list. No type of item has more than one.
-priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" }
+priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" || name == "devices" }
 
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
@@ -64,6 +64,13 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
             "value", "id", "symbol", "phase", "phaseLabel", "status", "remaining", "remainingSeconds", "durationSeconds",
             "progress", "completedSessions", "cyclesBeforeLongBreak",
         ]
+        .Bluetooth => [
+            "value", "id", "symbol", "status", "names", "count", "connected", "devices", "name", "deviceId", "index", "total",
+            "first", "last", "separator", "battery", "lowBattery", "lowestBattery", "lowestBatteryName",
+        ]
+        .AudioDevice => ["value", "id", "symbol", "name", "status", "available"]
+        .Microphone => ["value", "id", "symbol", "name", "level", "muted", "status", "available"]
+        .KeepAwake => ["value", "id", "symbol", "status", "active", "remaining", "remainingSeconds", "indefinite", "display"]
         _ => ["value", "id", "symbol"]
     }
 }
@@ -80,13 +87,17 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Countdown => ["passed", "upcoming"]
             .Weather => ["available", "stale", "unavailable"]
             .Pomodoro => ["paused", "ready", "running"]
+            .Bluetooth => ["connected", "off", "on", "unauthorized", "unavailable"]
+            .AudioDevice => ["available", "disconnected", "unavailable"]
+            .Microphone => ["available", "fixed", "muted", "unavailable"]
+            .KeepAwake => ["off", "on"]
             _ => []
         }
         "source" => ["Music", "Spotify"]
         "phase" => ["focus", "longBreak", "shortBreak"]
         "direction" => ["download", "upload"]
         "available" | "charging" | "pluggedIn" | "muted" | "playing" | "stale" | "isDay" | "passed" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
-            | "last" => ["false", "true"]
+            | "last" | "lowBattery" | "indefinite" | "display" => ["false", "true"]
         _ => []
     }
 }
@@ -192,10 +203,8 @@ pub struct Run {
     pub symbol: bool = false
 }
 
-/// Fills in the template. A field that is missing from `fields` counts as empty.
-pub fn Template.render(template: Template, fields: Vec<Field>) -> Rendered { template.render_list(fields, false, []) }
-
-/// Fills in a template that may list `entries`. `icon` says whether the item's own name is an icon.
+/// Fills in the template, listing `entries`. A field that is missing from `fields` counts as empty. `icon`
+/// says whether the item's own name is an icon.
 pub fn Template.render_list(template: Template, fields: Vec<Field>, icon: bool, entries: Vec<Entry>) -> Rendered {
     let out: Vec<Run> = []
     render_tokens(template.tokens, 0, template.tokens.len(), Entry { fields: fields.clone(), icon }, .None, false, entries, mut out)

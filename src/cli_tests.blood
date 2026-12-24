@@ -62,3 +62,20 @@ test "pomodoro takes one operation" {
         assert (try parse_arguments(["pomodoro", "start", "skip"])) is .Err(_)
     }
 }
+
+test "keep-awake takes a duration when it starts, and microphone an operation" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert parse_arguments(["keep-awake", "start", "--duration", "1h", "--socket=/s"])? == .Send {
+            request: ipc.message.ControlRequest { command: "keepAwake", arguments: ["start"], value: .Some(.Str { value: "1h" }) }
+            socket: "/s"
+        }
+        assert parse_arguments(["microphone", "toggle", "--socket", "/s"])? == .Send {
+            request: ipc.message.ControlRequest { command: "microphone", arguments: ["toggle"] }
+            socket: "/s"
+        }
+        assert (try parse_arguments(["keep-awake"])) is .Err(_)
+        assert (try parse_arguments(["keep-awake", "stop", "--duration", "1h"])) is .Err(_)
+        assert (try parse_arguments(["microphone", "start"])) is .Err(_)
+        assert (try parse_arguments(["microphone", "mute", "--duration", "1h"])) is .Err(_)
+    }
+}

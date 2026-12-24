@@ -1,0 +1,144 @@
+/// The session that every `keepAwake` item controls, and how each shows it.
+namespace sbar
+
+pub const DURATION_USE: str = "Expected hours and minutes such as 15m, 1h, or 1h30m, up to 24h."
+
+/// What the active items ask for between them.
+@derive(Copy, Eq, Show)
+pub struct KeepAwakeRules {
+    /// How long a session lasts when toggled on, or `.None` until it is stopped.
+    pub minutes: Option<i64> = .None
+    /// Whether the display stays on too.
+    pub display: bool = false
+}
+
+/// Times are in milliseconds since 1970, so that time asleep counts.
+@derive(Copy, Eq, Show)
+pub struct KeepAwake {
+    pub rules: KeepAwakeRules
+    pub active: bool = false
+    /// `.None` lasts until stopped.
+    ends: Option<i64> = .None
+    /// As of the last `reconcile`.
+    now: i64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum KeepAwakeOperation { Status, Start, Stop, Toggle }
+
+@derive(Copy, Eq, Show)
+pub struct KeepAwakeRequest { pub operation: KeepAwakeOperation, pub minutes: Option<i64> = .None }
+
+pub fn keep_awake_operation(name: str) -> Option<KeepAwakeOperation> {
+    match name {
+        "status" => .Some(.Status)
+        "start" => .Some(.Start)
+        "stop" => .Some(.Stop)
+        "toggle" => .Some(.Toggle)
+        _ => .None
+    }
+}
+
+/// Reads an action: `start`, `stop`, `toggle` or `start:` with a duration.
+pub fn parse_keep_awake(action: str) -> Option<KeepAwakeRequest> {
+    if action.starts_with("start:") {
+        let minutes = parse_minutes(action["start:".len()..action.len()])
+        return if minutes.is_some() { .Some(KeepAwakeRequest { operation: .Start, minutes }) } else { .None }
+    }
+    let .Some(operation) = keep_awake_operation(action) else { return .None }
+    if operation == .Status { .None } else { .Some(KeepAwakeRequest { operation }) }
+}
+
+/// Reads a duration such as `15m`, `1h` or `1h30m`, up to a day.
+pub fn parse_minutes(text: str) -> Option<i64> {
+    let total: i64 = 0
+    let number: i64 = 0
+    let digits: u64 = 0
+    let in_minutes = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if in_minutes { return .None }
+        if b >= '0' && b <= '9' {
+            digits += 1
+            if digits > 4 { return .None }
+            number = number * 10 + (b - '0').to_i64()
+            continue
+        }
+        // Hours come once, before any minutes.
+        if digits == 0 || (b == 'h' && (digits > 2 || text[0..i].contains("h"))) { return .None }
+        if b == 'h' { total = number * 60 } else if b == 'm' { total += number } else { return .None }
+        in_minutes = b == 'm'
+        number = 0
+        digits = 0
+    }
+    if digits > 0 || total < 1 || total > 1440 { .None } else { .Some(total) }
+}
+
+pub fn KeepAwake.start(mut session: KeepAwake, minutes: Option<i64>, now: i64) {
+    session.active = true
+    session.ends = if minutes is .Some(n) { .Some(now + n * 60_000) } else { .None }
+}
+
+/// Brings the session up to `now`. Returns whether that ended it.
+pub fn KeepAwake.reconcile(mut session: KeepAwake, now: i64) -> bool {
+    session.now = now
+    let ended = if session.active && session.ends is .Some(end) { now >= end } else { false }
+    if ended { session.active = false }
+    ended
+}
+
+priv fn KeepAwake.remaining_seconds(session: KeepAwake) -> Option<i64> {
+    if !session.active { return .None }
+    let .Some(end) = session.ends else { return .None }
+    .Some((end - session.now + 999) / 1000)
+}
+
+/// How long until a timed session shows another minute, or ends.
+pub fn KeepAwake.next_change_ns(session: KeepAwake) -> Option<u64> {
+    let .Some(seconds) = session.remaining_seconds() else { return .None }
+    let part = seconds % 60
+    .Some((if part == 0 { 60 } else { part }).to_u64() * SECOND_NS)
+}
+
+/// The time left, rounded up to the minute, or nothing without an end.
+priv fn KeepAwake.remaining(session: KeepAwake) -> str {
+    let .Some(seconds) = session.remaining_seconds() else { return "" }
+    let minutes = (seconds + 59) / 60
+    if minutes < 60 { "${minutes}m" } else if minutes % 60 == 0 { "${minutes / 60}h" } else { "${minutes / 60}h ${minutes % 60}m" }
+}
+
+fn present_keep_awake(item: Item, settings: KeepAwakeSettings, session: KeepAwake, mut fields: Vec<Field>) -> Look {
+    let remaining = session.remaining()
+    fields.push(Field { name: "status", value: if session.active { "on" } else { "off" } })
+    fields.push(flag("active", session.active))
+    fields.push(Field { name: "remaining", value: remaining.clone() })
+    fields.push(Field { name: "remainingSeconds", value: if session.remaining_seconds() is .Some(n) { "$n" } else { "" } })
+    fields.push(flag("indefinite", session.active && remaining.is_empty()))
+    fields.push(flag("display", session.rules.display))
+    let appearance = if session.active { settings.on.clone() } else { settings.off.clone() }
+    Look {
+        text: remaining.clone()
+        label: if !session.active { "Keep awake off" }
+            else if remaining.is_empty() { "Keeping the Mac awake until turned off" }
+            else { "Keeping the Mac awake, $remaining left" }
+        symbol: pick(item, settings.show_symbol, appearance.symbol, if session.active { "cup.and.saucer.fill" } else { "cup.and.saucer" })
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_off && !session.active
+    }
+}
+
+/// The session as `sbar keep-awake` reports it.
+pub fn KeepAwake.to_json(session: KeepAwake) -> std.json.Value {
+    let out = std.json.object()
+    out.push("status", .Str { value: if session.active { "on" } else { "off" } })
+    out.push("active", .Bool { value: session.active })
+    out.push("display", .Bool { value: session.rules.display })
+    out.push("remainingSeconds", if session.remaining_seconds() is .Some(n) { std.json.Value.from_i64(n) } else { .Null })
+    out.push("expiresAt", if session.active && session.ends is .Some(end) {
+        // Whole seconds, as sbar reports.
+        .Str { value: std.time.format_rfc3339(std.time.Timestamp { ns: end / 1000 * 1_000_000_000 }) }
+    } else {
+        .Null
+    })
+    out.finish()
+}

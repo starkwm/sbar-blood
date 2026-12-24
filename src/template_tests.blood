@@ -2,7 +2,7 @@ namespace sbar
 
 priv fn rendered(source: str, status: str, error: str) -> str fails { ConfigError } {
     let template = Template.parse(source, .Command, "text")?
-    let out = template.render([Field { name: "status", value: status.clone() }, Field { name: "error", value: error.clone() }])
+    let out = template.render_list([Field { name: "status", value: status.clone() }, Field { name: "error", value: error.clone() }], false, [])
     out.text.clone()
 }
 

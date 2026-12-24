@@ -1,16 +1,15 @@
-// What the Mac is doing: power, sound, network, CPU, memory, disks and playback. Changes only signal a
+// What the Mac is doing: power, network, CPU, memory, disks and playback. Changes only signal a
 // pipe; the current state is read afterwards. Everything but the disk checks runs on the main thread.
-#include <CoreAudio/CoreAudio.h>
+#include "sensors.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <Network/Network.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <mach/mach.h>
-#include <math.h>
 #include <net/if.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,14 +20,14 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { WATCH_BATTERY = 1, WATCH_VOLUME = 2, WATCH_NETWORK = 4, WATCH_MEDIA = 8 };
+enum { WATCH_BATTERY = 1, WATCH_AUDIO = 2, WATCH_NETWORK = 4, WATCH_MEDIA = 8, WATCH_BLUETOOTH = 16 };
 /// Matches `Connection` in sensors.blood, with -1 for not known yet.
 enum { UNKNOWN = -1, WIFI, ETHERNET, CELLULAR, OTHER, OFFLINE };
 
 static int ends[2] = {-1, -1};
 static uint32_t watched;
 
-static void signal_change(void) {
+void sbar_signal_change(void) {
     // A full pipe is already readable, so a failed write loses nothing.
     if (ends[1] >= 0) (void)write(ends[1], "", 1);
 }
@@ -39,7 +38,7 @@ static CFRunLoopSourceRef power_source;
 
 static void power_changed(void *context) {
     (void)context;
-    signal_change();
+    sbar_signal_change();
 }
 
 static int32_t number(CFDictionaryRef info, CFStringRef key, int32_t fallback) {
@@ -86,90 +85,6 @@ static void watch_battery(int on) {
     }
 }
 
-// Volume
-
-static const AudioObjectPropertyAddress default_output = {
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-static const AudioObjectPropertyAddress device_properties[] = {
-    {kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeOutput, 0},
-    {kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeOutput, 1},
-    {kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeOutput, 2},
-    {kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, 0},
-};
-/// The device whose volume is being watched, or 0.
-static AudioObjectID watched_device;
-
-static OSStatus get(AudioObjectID object, const AudioObjectPropertyAddress *address, void *value) {
-    UInt32 size = 4;
-    return AudioObjectGetPropertyData(object, address, 0, NULL, &size, value);
-}
-
-static AudioObjectID output_device(void) {
-    AudioObjectID device = 0;
-    return get(kAudioObjectSystemObject, &default_output, &device) == noErr ? device : 0;
-}
-
-static const AudioObjectPropertyListenerBlock volume_changed =
-    ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
-        (void)count;
-        (void)addresses;
-        signal_change();
-    };
-
-static void watch_device(AudioObjectID device) {
-    size_t count = sizeof device_properties / sizeof *device_properties;
-    for (size_t i = 0; watched_device && i < count; ++i) {
-        AudioObjectRemovePropertyListenerBlock(
-            watched_device, &device_properties[i], dispatch_get_main_queue(), volume_changed);
-    }
-    watched_device = device;
-    // Properties the device lacks are refused, which is fine.
-    for (size_t i = 0; device && i < count; ++i) {
-        AudioObjectAddPropertyListenerBlock(device, &device_properties[i], dispatch_get_main_queue(), volume_changed);
-    }
-}
-
-static const AudioObjectPropertyListenerBlock output_changed =
-    ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
-        (void)count;
-        (void)addresses;
-        if (!(watched & WATCH_VOLUME)) return;
-        watch_device(output_device());
-        signal_change();
-    };
-
-static void watch_volume(int on) {
-    dispatch_queue_t main = dispatch_get_main_queue();
-    if (on) AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &default_output, main, output_changed);
-    else AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &default_output, main, output_changed);
-    watch_device(on ? output_device() : 0);
-}
-
-/// Sets `percentage` to -1 when the output has no readable volume. Returns 0 when there is no output.
-int32_t sbar_volume(int32_t *percentage, int32_t *muted) {
-    *percentage = -1;
-    *muted = 0;
-    AudioObjectID device = output_device();
-    if (!device) return 0;
-    Float32 volume = 0;
-    int found = get(device, &device_properties[0], &volume) == noErr;
-    if (!found) {
-        // Some devices only have a volume for each channel.
-        Float32 total = 0;
-        for (int i = 1; i <= 2; ++i) {
-            Float32 channel = 0;
-            if (get(device, &device_properties[i], &channel) != noErr) continue;
-            total += channel;
-            ++found;
-        }
-        if (found) volume = total / (Float32)found;
-    }
-    if (found) *percentage = (int32_t)((isfinite(volume) ? fminf(1, fmaxf(0, volume)) : 0) * 100);
-    UInt32 mute = 0;
-    if (get(device, &device_properties[3], &mute) == noErr) *muted = mute != 0;
-    return 1;
-}
-
 // Network
 
 static nw_path_monitor_t monitor;
@@ -195,7 +110,7 @@ static void watch_network(int on) {
             : nw_path_uses_interface_type(path, nw_interface_type_wifi) ? WIFI
             : nw_path_uses_interface_type(path, nw_interface_type_wired) ? ETHERNET
             : nw_path_uses_interface_type(path, nw_interface_type_cellular) ? CELLULAR : OTHER;
-        signal_change();
+        sbar_signal_change();
     });
     nw_path_monitor_start(monitor);
 }
@@ -223,6 +138,22 @@ int32_t sbar_cpu(uint32_t *busy, uint32_t *idle) {
 uint64_t sbar_slept(void) {
     uint64_t awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - awake;
+}
+
+// Keep awake
+
+/// Keeps the Mac from sleeping when idle, and with `display` its display too. Returns 0 when that fails,
+/// which leaves things as they were.
+int32_t sbar_keep_awake(int32_t on, int32_t display) {
+    static IOPMAssertionID held = kIOPMNullAssertionID;
+    IOPMAssertionID created = kIOPMNullAssertionID;
+    CFStringRef type = display ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep;
+    if (on && IOPMAssertionCreateWithName(type, kIOPMAssertionLevelOn, CFSTR("sbar keep awake"), &created) != kIOReturnSuccess) {
+        return 0;
+    }
+    if (held != kIOPMNullAssertionID) IOPMAssertionRelease(held);
+    held = created;
+    return 1;
 }
 
 // Memory
@@ -303,7 +234,7 @@ void sbar_disk_check(const uint8_t *path, size_t length) {
         dispatch_async(dispatch_get_main_queue(), ^{
             disk->busy = 0;
             disk->ready = 1;
-            signal_change();
+            sbar_signal_change();
         });
     });
 }
@@ -376,7 +307,7 @@ static void playback_changed(
     result->artist = copy_field(info, CFSTR("Artist"), end);
     *last_playback = playback;
     last_playback = &playback->next;
-    signal_change();
+    sbar_signal_change();
 }
 
 /// Takes the oldest announcement, writing its state, title and artist to `out` one after another.
@@ -422,9 +353,10 @@ void sbar_sensors_watch(uint32_t wanted) {
     uint32_t changed = watched ^ wanted;
     watched = wanted;
     if (changed & WATCH_BATTERY) watch_battery((wanted & WATCH_BATTERY) != 0);
-    if (changed & WATCH_VOLUME) watch_volume((wanted & WATCH_VOLUME) != 0);
+    if (changed & WATCH_AUDIO) sbar_watch_audio((wanted & WATCH_AUDIO) != 0);
     if (changed & WATCH_NETWORK) watch_network((wanted & WATCH_NETWORK) != 0);
     if (changed & WATCH_MEDIA) watch_media((wanted & WATCH_MEDIA) != 0);
+    if (changed & WATCH_BLUETOOTH) sbar_watch_bluetooth((wanted & WATCH_BLUETOOTH) != 0);
 }
 
 /// Returns whether anything changed since the last call.
@@ -437,6 +369,7 @@ int32_t sbar_sensors_changed(void) {
 
 void sbar_sensors_close(void) {
     sbar_sensors_watch(0);
+    sbar_keep_awake(0, 0);
     for (int i = 0; i < 2; ++i) {
         if (ends[i] >= 0) close(ends[i]);
         ends[i] = -1;

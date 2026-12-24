@@ -38,6 +38,12 @@
           { "id": "memory", "type": "memory", "text": "{{#available}}{{percentage}}%{{/available}}{{^available}}—{{/available}}" },
           { "id": "network", "type": "network", "text": "" },
           { "id": "volume", "type": "volume", "text": "" },
+          {
+            "id": "microphone",
+            "type": "microphone",
+            "text": "",
+            "microphone": { "hideWhenUnavailable": true, "tints": { "muted": "#F38BA8" } }
+          },
           { "id": "battery", "type": "battery" }
         ]
       },
@@ -77,6 +83,19 @@
             "text": "Reset cycle",
             "symbol": "arrow.counterclockwise",
             "primaryAction": { "kind": "pomodoro", "value": "reset" }
+          },
+          {
+            "id": "awake",
+            "type": "keepAwake",
+            "text": "{{#active}}Awake {{remaining}}{{/active}}{{^active}}Keep awake{{/active}}",
+            "keepAwake": { "duration": "1h", "tints": { "on": "#F9E2AF" } }
+          },
+          { "id": "output", "type": "audioDevice" },
+          {
+            "id": "bluetooth",
+            "type": "bluetooth",
+            "text": "{{#devices}}{{name}}{{#battery}} {{battery}}%{{/battery}}{{#separator}}, {{/separator}}{{/devices}}{{^devices}}{{value}}{{/devices}}",
+            "bluetooth": { "tints": { "lowBattery": "#F38BA8" } }
           }
         ]
       },

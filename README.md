@@ -33,19 +33,22 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
 - **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
 - **Throughput:** chosen interfaces, bytes or bits, smoothing, and `{{#transfers}}` lists
 - **Media:** Music and Spotify, from their playback notifications. As in sbar, a track that is already playing appears at its next change.
 - **Weather:** current conditions from [Open-Meteo](https://open-meteo.com/) for the coordinates you set, shared between items
 - **Pomodoro:** one timer shared by every item, run by clicks, `pomodoro` actions and `sbar pomodoro`
+- **Bluetooth:** power, connected devices, battery levels where macOS or the device reports them, and `{{#devices}}` lists. macOS asks for access the first time.
+- **Audio:** the default output and input, and a microphone item that mutes with a click, `microphone` actions or `sbar microphone`
+- **Keep awake:** one session shared by every item, timed or not, run by clicks, `keepAwake` actions and `sbar keep-awake`
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
-- **Clicks:** `primaryAction` with `command`, `url`, `application` or `pomodoro`
-- **Commands:** `start`, `validate`, `query`, `trigger`, `pomodoro`, `reload` and `stop`
+- **Clicks:** `primaryAction` with `command`, `url`, `application`, `pomodoro`, `keepAwake` or `microphone`
+- **Commands:** `start`, `validate`, `query`, `trigger`, `pomodoro`, `keep-awake`, `microphone`, `reload` and `stop`
 
 ## Differences from sbar
 
@@ -56,7 +59,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
 - A `cpu` or `throughput` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
-- `pomodoro` items have no context menu. Give other items `pomodoro` actions for skip and reset, as the example does.
+- `pomodoro`, `keepAwake` and `microphone` items have no context menu. Give other items actions for the rest, as the example does for skip and reset.
 - A `spacer` inside a `group` keeps its minimum width.
 
 ## Development
@@ -67,7 +70,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` reads everything else the items show, such as the battery, network, memory and playback, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c`, `src/audio.c` and `src/bluetooth.m` read everything else the items show, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), through its free API for non-commercial use.
 

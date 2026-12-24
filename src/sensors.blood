@@ -1,4 +1,5 @@
-/// Power, sound, network, CPU, memory, disk and playback readings from macOS.
+/// Power, sound, network, Bluetooth, CPU, memory, disk and playback readings from macOS, and the few of
+/// them that a click can change.
 namespace sbar
 
 /// `percentage` is `.None` on a Mac without a battery.
@@ -9,6 +10,39 @@ pub struct Battery { pub percentage: Option<i64>, pub charging: bool, pub plugge
 @derive(Copy, Eq, Show)
 pub struct Volume { pub percentage: Option<i64>, pub muted: bool, pub available: bool }
 
+/// The default output or input.
+@derive(Eq, Show)
+pub enum AudioDevice {
+    Unavailable
+    Disconnected
+    Named(str)
+}
+
+/// The default input.
+@derive(Eq, Show)
+pub struct Microphone {
+    /// Changes when another input becomes the default.
+    pub device: u32
+    pub name: str
+    /// From 0 to 1.
+    pub level: Option<f64> = .None
+    /// `.None` for a device without a mute control.
+    pub muted: Option<bool> = .None
+    pub can_mute: bool = false
+    pub can_set_level: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum BluetoothStatus { On, Off, Connected, Unauthorized, Unavailable }
+
+/// `battery` is a percentage, for a device that reports one.
+@derive(Eq, Show)
+pub struct BluetoothDevice { pub address: str, pub name: str, pub battery: Option<i64> = .None }
+
+/// `devices` are the connected ones.
+@derive(Eq, Show)
+pub struct Bluetooth { pub status: BluetoothStatus, pub devices: Vec<BluetoothDevice> = [] }
+
 /// The kind of network the Mac is using.
 @derive(Copy, Eq, Show)
 pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
@@ -18,7 +52,15 @@ pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
 pub struct CpuTicks { pub busy: u32, pub idle: u32 }
 
 @derive(Copy, Eq, Show)
-pub struct Watched { pub battery: bool = false, pub volume: bool = false, pub network: bool = false, pub media: bool = false }
+pub struct Watched {
+    pub battery: bool = false
+    /// The volume, the default devices and the microphone.
+    pub audio: bool = false
+    pub network: bool = false
+    pub media: bool = false
+    /// Watching this asks for access to Bluetooth the first time.
+    pub bluetooth: bool = false
+}
 
 /// Memory in bytes. `used` is active, wired and compressed memory.
 @derive(Copy, Eq, Show)
@@ -57,6 +99,21 @@ pub service Sensors {
     fn changed() -> bool
     fn battery() -> Option<Battery>
     fn volume() -> Volume
+    fn output_device() -> AudioDevice
+    fn input_device() -> AudioDevice
+    /// `.None` without an input.
+    fn microphone() -> Option<Microphone>
+    /// Uses the mute control of a `Microphone.device`. Returns whether that worked.
+    fn mute_microphone(device: u32, muted: bool) -> bool
+    /// Sets the level of a `Microphone.device`, from 0 to 1. Returns whether that worked.
+    fn set_microphone_level(device: u32, level: f64) -> bool
+    /// `.None` until macOS first reports it, which can wait for access.
+    fn bluetooth() -> Option<Bluetooth>
+    /// Keeps the Mac from sleeping when idle, replacing what an earlier call asked for. `display` keeps its
+    /// display on too. Returns whether that worked.
+    fn stay_awake(display: bool) -> bool
+    /// Undoes `stay_awake`.
+    fn allow_sleep()
     /// `.None` until macOS first reports it, soon after watching starts.
     fn network() -> Option<Connection>
     fn cpu() -> Option<CpuTicks>
@@ -83,12 +140,35 @@ pub struct DiskResult { found: u32 = 0, path: u32 = 0, resolved: u32 = 0, mount:
 @repr(C) @derive(Copy)
 pub struct PlaybackResult { player: i32 = 0, state: i32 = 0, title: i32 = 0, artist: i32 = 0 }
 
+/// Matches `MicrophoneResult` in audio.c.
+@repr(C) @derive(Copy)
+pub struct MicrophoneResult {
+    level: f64 = 0.0
+    device: u32 = 0
+    name: i32 = 0
+    has_level: i32 = 0
+    muted: i32 = 0
+    can_mute: i32 = 0
+    can_set_level: i32 = 0
+}
+
+/// Matches `BluetoothResult` in bluetooth.m.
+@repr(C) @derive(Copy)
+pub struct BluetoothResult { address: u32 = 0, name: u32 = 0, battery: i32 = 0 }
+
 pub extern service SensorKit {
     fn open() -> i32 = "sbar_sensors_open"
     fn watch(wanted: u32) = "sbar_sensors_watch"
     fn changed() -> i32 = "sbar_sensors_changed"
     fn battery(mut percentage: i32, mut charging: i32, mut plugged_in: i32) -> i32 = "sbar_battery"
     fn volume(mut percentage: i32, mut muted: i32) -> i32 = "sbar_volume"
+    fn audio_device(input: i32, mut out: [u8]) -> i32 = "sbar_audio_device"
+    fn microphone(mut result: MicrophoneResult, mut out: [u8]) -> i32 = "sbar_microphone"
+    fn mute_microphone(device: u32, muted: i32) -> i32 = "sbar_microphone_mute"
+    fn set_microphone_level(device: u32, level: f64) -> i32 = "sbar_microphone_level"
+    fn bluetooth() -> i32 = "sbar_bluetooth"
+    fn bluetooth_device(index: u32, mut result: BluetoothResult, mut out: [u8]) -> i32 = "sbar_bluetooth_device"
+    fn keep_awake(on: i32, display: i32) -> i32 = "sbar_keep_awake"
     fn network() -> i32 = "sbar_network"
     fn cpu(mut busy: u32, mut idle: u32) -> i32 = "sbar_cpu"
     fn slept_ns() -> u64 = "sbar_slept"
@@ -122,6 +202,14 @@ priv fn take_optional(bytes: Vec<u8>, mut at: u64, length: i32) -> Option<str> {
     if length < 0 { .None } else { .Some(take_text(bytes, mut at, length.to_u64())) }
 }
 
+priv fn read_device(input: bool) -> AudioDevice needs { SensorKit } {
+    let out = text_buffer()
+    let length = SensorKit.audio_device(if input { 1 } else { 0 }, mut out.items.slice_mut(0, TEXT_BYTES))
+    if length == -1 { return .Disconnected }
+    if length < 0 { return .Unavailable }
+    .Named(std.text.from_utf8_lossy(out.slice(0, length.to_u64())))
+}
+
 /// Reads a line of `name index received sent`.
 priv fn parse_interface(line: str) -> InterfaceBytes fails { std.Malformed, std.Overflow } {
     let parts = line.split(" ")
@@ -141,9 +229,10 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
     fn watch(readings: Watched) {
         let wanted: u32 = 0
         if readings.battery { wanted += 1 }
-        if readings.volume { wanted += 2 }
+        if readings.audio { wanted += 2 }
         if readings.network { wanted += 4 }
         if readings.media { wanted += 8 }
+        if readings.bluetooth { wanted += 16 }
         SensorKit.watch(wanted)
     }
     fn changed() -> bool { SensorKit.changed() != 0 }
@@ -160,6 +249,46 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         let available = SensorKit.volume(mut percentage, mut muted) != 0
         Volume { percentage: known(percentage), muted: muted != 0, available }
     }
+    fn output_device() -> AudioDevice { read_device(false) }
+    fn input_device() -> AudioDevice { read_device(true) }
+    fn microphone() -> Option<Microphone> {
+        let result = MicrophoneResult {}
+        let out = text_buffer()
+        if SensorKit.microphone(mut result, mut out.items.slice_mut(0, TEXT_BYTES)) == 0 { return .None }
+        let at: u64 = 0
+        .Some(Microphone {
+            device: result.device
+            name: take_optional(out, mut at, result.name) ?? "Input device"
+            level: if result.has_level != 0 { .Some(result.level) } else { .None }
+            muted: if result.muted < 0 { .None } else { .Some(result.muted != 0) }
+            can_mute: result.can_mute != 0
+            can_set_level: result.can_set_level != 0
+        })
+    }
+    fn mute_microphone(device: u32, muted: bool) -> bool { SensorKit.mute_microphone(device, if muted { 1 } else { 0 }) != 0 }
+    fn set_microphone_level(device: u32, level: f64) -> bool { SensorKit.set_microphone_level(device, level) != 0 }
+    fn bluetooth() -> Option<Bluetooth> {
+        let status = match SensorKit.bluetooth() {
+            0 => BluetoothStatus.On
+            1 => BluetoothStatus.Off
+            2 => BluetoothStatus.Connected
+            3 => BluetoothStatus.Unauthorized
+            4 => BluetoothStatus.Unavailable
+            _ => return .None
+        }
+        let devices: Vec<BluetoothDevice> = []
+        let result = BluetoothResult {}
+        let out = text_buffer()
+        while SensorKit.bluetooth_device(devices.len().to_u32(), mut result, mut out.items.slice_mut(0, TEXT_BYTES)) != 0 {
+            let at: u64 = 0
+            let address = take_text(out, mut at, result.address.to_u64())
+            let name = take_text(out, mut at, result.name.to_u64())
+            devices.push(BluetoothDevice { address, name, battery: known(result.battery) })
+        }
+        .Some(Bluetooth { status, devices })
+    }
+    fn stay_awake(display: bool) -> bool { SensorKit.keep_awake(1, if display { 1 } else { 0 }) != 0 }
+    fn allow_sleep() { let _ = SensorKit.keep_awake(0, 0) }
     fn network() -> Option<Connection> {
         match SensorKit.network() {
             0 => .Some(.Wifi)

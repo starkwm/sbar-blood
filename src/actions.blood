@@ -17,7 +17,7 @@ pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env, std.s
         }
         .Command => run_command(action.value)
         // The app runs these itself.
-        .Pomodoro => .None
+        .Pomodoro | .KeepAwake | .Microphone => .None
     }
 }
 

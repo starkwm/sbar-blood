@@ -14,6 +14,13 @@ pub struct App {
     battery: Option<Battery> = .None
     volume: Option<Volume> = .None
     network: Option<Connection> = .None
+    output: Option<AudioDevice> = .None
+    input: Option<AudioDevice> = .None
+    /// The inner one is `.None` without an input.
+    microphone: Option<Option<Microphone>> = .None
+    /// What inputs without a mute control were at before they were muted.
+    levels: Vec<SavedLevel> = []
+    bluetooth: Option<Bluetooth> = .None
     cpu: CpuHistory = CpuHistory {}
     memory: Option<Memory> = .None
     throughput: Throughput = Throughput {}
@@ -26,6 +33,9 @@ pub struct App {
     /// When the timer next shows another second.
     pomodoro_due: Option<u64> = .None
     sound_error: Option<str> = .None
+    keep_awake: Option<KeepAwake> = .None
+    /// When its remaining minutes next change, or it ends.
+    keep_awake_due: Option<u64> = .None
     asleep: bool = false
     /// When to sample the CPU, memory, disks and throughput next, while an item shows one of them.
     sample_due: Option<u64> = .None
@@ -245,6 +255,13 @@ priv fn App.live(app: App, item: Item) -> Reading {
             }
             .None
         }
+        .Bluetooth => if app.bluetooth is .Some(bluetooth) { .Bluetooth(bluetooth.clone()) } else { .None }
+        .AudioDevice => {
+            let device = if shows_input(item) { app.input.clone() } else { app.output.clone() }
+            if device is .Some(found) { .AudioDevice(found.clone()) } else { .None }
+        }
+        .Microphone => if app.microphone is .Some(found) { .Microphone(found.clone()) } else { .None }
+        .KeepAwake => if app.keep_awake is .Some(session) { .KeepAwake(session) } else { .None }
         .Pomodoro => if app.pomodoro is .Some(timer) { .Pomodoro(timer.clone()) } else { .None }
         _ => .None
     }
@@ -338,6 +355,11 @@ priv fn App.read_sensors(mut app: App) needs { Sensors } {
     app.battery = if app.shows(.Battery) { Sensors.battery() } else { .None }
     app.volume = if app.shows(.Volume) { .Some(Sensors.volume()) } else { .None }
     app.network = if app.shows(.Network) { Sensors.network() } else { .None }
+    let devices = app.shows(.AudioDevice)
+    app.output = if devices { .Some(Sensors.output_device()) } else { .None }
+    app.input = if devices { .Some(Sensors.input_device()) } else { .None }
+    app.microphone = if app.shows(.Microphone) { .Some(Sensors.microphone()) } else { .None }
+    app.bluetooth = if app.shows(.Bluetooth) { Sensors.bluetooth() } else { .None }
 }
 
 /// Reads what changes all the time. Unless `due`, counters that already have a first count are left
@@ -374,9 +396,10 @@ priv fn App.start_disks(mut app: App) {
 priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
     Sensors.watch(Watched {
         battery: app.shows(.Battery)
-        volume: app.shows(.Volume)
+        audio: app.shows(.Volume) || app.shows(.AudioDevice) || app.shows(.Microphone)
         network: app.shows(.Network)
         media: app.shows(.Media)
+        bluetooth: app.shows(.Bluetooth)
     })
     app.read_sensors()
     app.start_disks()
@@ -479,11 +502,81 @@ pub fn App.control_pomodoro(mut app: App, operation: str) -> Option<str> needs {
     .None
 }
 
+/// Keeps a session going through a new configuration, and ends it once no item controls it.
+priv fn App.start_keep_awake(mut app: App) needs { Sensors, std.sys.Clock } {
+    let .Some(rules) = app.config.keep_awake else {
+        if app.keep_awake is .Some(session) && session.active { Sensors.allow_sleep() }
+        app.keep_awake = .None
+        app.keep_awake_due = .None
+        return
+    }
+    let session = app.keep_awake ?? KeepAwake { rules }
+    // Failing to change it leaves the display as it was.
+    if session.active && session.rules.display != rules.display { let _ = Sensors.stay_awake(rules.display) }
+    session.rules = rules
+    app.keep_awake = .Some(session)
+    app.check_keep_awake()
+}
+
+/// Ends a session whose time is up, and works out when to look again.
+priv fn App.check_keep_awake(mut app: App) needs { Sensors, std.sys.Clock } {
+    app.keep_awake_due = .None
+    let .Some(session) = app.keep_awake else { return }
+    if session.reconcile(wall_ms()) { Sensors.allow_sleep() }
+    if session.next_change_ns() is .Some(delay) { app.keep_awake_due = .Some(std.sys.Clock.now() + delay) }
+    app.keep_awake = .Some(session)
+}
+
+/// Applies a request to the session, returning why it could not.
+pub fn App.control_keep_awake(mut app: App, request: KeepAwakeRequest) -> Option<str> needs { Bar, Sensors, std.sys.Clock } {
+    app.check_keep_awake()
+    let .Some(session) = app.keep_awake else { return .Some("No active keepAwake item.") }
+    let starting = request.operation == .Start || (request.operation == .Toggle && !session.active)
+    if starting {
+        if !Sensors.stay_awake(session.rules.display) { return .Some("Could not keep the Mac awake.") }
+        let minutes = if request.operation == .Toggle && request.minutes.is_none() { session.rules.minutes } else { request.minutes }
+        session.start(minutes, wall_ms())
+    } else if request.operation != .Status {
+        Sensors.allow_sleep()
+        session.active = false
+    }
+    app.keep_awake = .Some(session)
+    app.check_keep_awake()
+    app.update()
+    .None
+}
+
+/// Mutes or unmutes the default input, whether or not an item shows it. Returns why it could not.
+pub fn App.control_microphone(mut app: App, operation: str) -> Option<str> needs { Bar, Sensors, std.sys.Clock } {
+    let .Some(found) = Sensors.microphone() else { return .Some("No input device.") }
+    let muted = found.is_muted()
+    let wanted = if operation == "toggle" { !muted } else { operation == "mute" }
+    if wanted == muted { return .None }
+    let failure = Option<str>.Some("Could not ${if wanted { "mute" } else { "unmute" }} ${found.name}.")
+    if found.can_mute {
+        if !Sensors.mute_microphone(found.device, wanted) { return failure }
+    } else if found.can_set_level {
+        let saved = 0.5
+        for each in app.levels {
+            if each.device == found.device { saved = each.level }
+        }
+        if !Sensors.set_microphone_level(found.device, if wanted { 0.0 } else { saved }) { return failure }
+        app.levels.retain { each => each.device != found.device }
+        if wanted && found.level is .Some(level) { app.levels.push(SavedLevel { device: found.device, level }) }
+    } else {
+        return .Some("${found.name} cannot be muted.")
+    }
+    app.read_sensors()
+    app.update()
+    .None
+}
+
 /// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
 priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.start_sensors()
     app.start_weather()
     app.start_pomodoro()
+    app.start_keep_awake()
     let commands: Vec<CommandRun> = []
     let snapshots: Vec<Snapshot> = []
     let starting: Vec<u64> = []
@@ -528,12 +621,16 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shel
     for at in starting { app.start_command(at) }
 }
 
+/// Whether an audio device item is for the input rather than the output.
+priv fn shows_input(item: Item) -> bool { if item.settings is .AudioDevice(settings) { settings.input } else { false } }
+
 /// Whether two items of the same type get their values from the same place.
 priv fn same_source(a: Item, b: Item) -> bool {
     if disk_path(a) != disk_path(b) { return false }
     if a.settings is .Weather(first) && b.settings is .Weather(second) {
         return first.latitude == second.latitude && first.longitude == second.longitude
     }
+    if shows_input(a) != shows_input(b) { return false }
     let .Command(first) = a.settings else { return true }
     let .Command(second) = b.settings else { return false }
     first.runs_like(second)
@@ -544,7 +641,7 @@ priv fn same_source(a: Item, b: Item) -> bool {
 priv fn holds_value(item: Item) -> bool {
     match item.kind {
         .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Countdown | .Weather | .Pomodoro
-            | .Spaces => {}
+            | .Spaces | .Bluetooth | .AudioDevice | .Microphone | .KeepAwake => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -621,7 +718,7 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
 
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
-    let next = earliest(earliest(app.sample_due, app.spaces_due), app.pomodoro_due)
+    let next = earliest(earliest(app.sample_due, app.spaces_due), earliest(app.pomodoro_due, app.keep_awake_due))
     for watch in app.weather { next = earliest(next, watch.due) }
     for run in app.commands { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
@@ -642,6 +739,7 @@ pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Sp
     if app.sample_due is .Some(due) && due <= now { app.sample(true) }
     if app.spaces_due is .Some(due) && due <= now { app.check_spaces() }
     if app.pomodoro_due is .Some(due) && due <= now { app.check_pomodoro(false) }
+    if app.keep_awake_due is .Some(due) && due <= now { app.check_keep_awake() }
     for at in 0..app.weather.len() {
         if app.weather[at].due is .Some(due) && due <= now { app.fetch_weather(at) }
     }
@@ -727,7 +825,12 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
     if index < app.config.items.len() {
         let item = app.config.items[index].clone()
         if item.click_action() is .Some(action) {
-            app.action_error = if action.kind == .Pomodoro { app.control_pomodoro(action.value) } else { run_action(action) }
+            app.action_error = match action.kind {
+                .Pomodoro => app.control_pomodoro(action.value)
+                .KeepAwake => if parse_keep_awake(action.value) is .Some(wanted) { app.control_keep_awake(wanted) } else { .None }
+                .Microphone => app.control_microphone(action.value)
+                _ => run_action(action)
+            }
         }
         opens = item.opens_popup()
     }
@@ -760,6 +863,27 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
             if app.control_pomodoro(request.arguments[0]) is .Some(error) { return ipc.message.ControlResponse.failure(error) }
             let .Some(timer) = app.pomodoro else { return ipc.message.ControlResponse.success() }
             ipc.message.ControlResponse.with_value(timer.to_json())
+        }
+        "microphone" => {
+            if request.arguments.len() != 1 || !is_microphone_operation(request.arguments[0]) {
+                return ipc.message.ControlResponse.failure("Expected status, mute, unmute, or toggle.")
+            }
+            if request.arguments[0] != "status" && app.control_microphone(request.arguments[0]) is .Some(error) {
+                return ipc.message.ControlResponse.failure(error)
+            }
+            ipc.message.ControlResponse.with_value(microphone_to_json(Sensors.microphone()))
+        }
+        "keepAwake" => {
+            let operation: Option<KeepAwakeOperation> = if request.arguments.len() == 1 { keep_awake_operation(request.arguments[0]) } else { .None }
+            let .Some(wanted) = operation else { return ipc.message.ControlResponse.failure("Expected a keep awake operation.") }
+            let minutes: Option<i64> = .None
+            if request.value is .Some(value) {
+                minutes = parse_minutes(value.as_str() ?? "")
+                if minutes.is_none() || (wanted != .Start && wanted != .Toggle) { return ipc.message.ControlResponse.failure(DURATION_USE) }
+            }
+            if app.control_keep_awake(KeepAwakeRequest { operation: wanted, minutes }) is .Some(error) { return ipc.message.ControlResponse.failure(error) }
+            let .Some(session) = app.keep_awake else { return ipc.message.ControlResponse.success() }
+            ipc.message.ControlResponse.with_value(session.to_json())
         }
         "query" => {
             if request.arguments.is_empty() {

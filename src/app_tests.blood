@@ -656,3 +656,125 @@ test "the timer answers requests and other items' actions while an item shows it
         assert app.next_due_ns() == .None
     }
 }
+
+test "Bluetooth and audio devices are watched only while shown, and hold their value when asked" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("{\"id\":\"b\",\"text\":\"\",\"type\":\"bluetooth\"},{\"id\":\"o\",\"text\":\"\",\"type\":\"audioDevice\"},{\"id\":\"i\",\"text\":\"\",\"type\":\"audioDevice\",\"audioDevice\":{\"device\":\"input\"}},{\"id\":\"m\",\"text\":\"\",\"type\":\"bluetooth\",\"refresh\":{\"mode\":\"manual\"}}")?
+        fake.SensorControl.set_devices(.Named("Speakers"), .Disconnected)
+        let app = start("")?
+        assert fake.SensorControl.watched() == Watched { audio: true, bluetooth: true }
+        // With nothing to say yet, an item goes by its ID.
+        assert labels() == ["b", "Output: Speakers", "No input", "m"]
+        // The held item waits for the first real reading.
+        fake.SensorControl.set_bluetooth(.Some(Bluetooth { status: .On }))
+        app.sense()
+        fake.SensorControl.set_bluetooth(.Some(Bluetooth { status: .Off }))
+        app.sense()
+        assert labels() == ["Bluetooth off", "Output: Speakers", "No input", "Bluetooth on"]
+        write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert fake.SensorControl.watched() == Watched {}
+    }
+}
+
+/// The answer to a request: "ok" or its error.
+priv fn ask(mut app: App, command: str, operation: str, value: Option<str> = .None) -> str needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } {
+    let payload: Option<std.json.Value> = if value is .Some(text) { .Some(.Str { value: text.clone() }) } else { .None }
+    let response = app.dispatch(ipc.message.ControlRequest { command: command.clone(), arguments: [operation.clone()], value: payload })
+    response.error ?? "ok"
+}
+
+test "muting uses the mute control, or drops the level and restores it" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("{\"id\":\"m\",\"type\":\"microphone\"}")?
+        fake.SensorControl.set_microphone(.Some(Microphone { device: 1, name: "Mic", level: .Some(0.7), can_set_level: true }))
+        let app = start("")?
+        assert labels() == ["Microphone 70%, Mic"]
+        app.click(1, 0, 0, app.generation)
+        assert labels() == ["Microphone muted, Mic"]
+        // Muting twice must not lose the level.
+        assert ask(mut app, "microphone", "mute") == "ok"
+        app.click(1, 0, 0, app.generation)
+        assert labels() == ["Microphone 70%, Mic"]
+
+        fake.SensorControl.set_microphone(.Some(Microphone { device: 2, name: "USB", level: .Some(0.0), can_set_level: true }))
+        assert ask(mut app, "microphone", "unmute") == "ok"
+        assert labels() == ["Microphone 50%, USB"]
+        fake.SensorControl.set_microphone(.Some(Microphone { device: 3, name: "Pro", level: .Some(0.4), muted: .Some(false), can_mute: true, can_set_level: true }))
+        assert ask(mut app, "microphone", "toggle") == "ok"
+        assert Sensors.microphone() == .Some(Microphone { device: 3, name: "Pro", level: .Some(0.4), muted: .Some(true), can_mute: true, can_set_level: true })
+    }
+}
+
+test "the microphone answers without an item, and says why it cannot be muted" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        let app = start("")?
+        assert ask(mut app, "microphone", "status") == "ok"
+        assert ask(mut app, "microphone", "mute") == "No input device."
+        fake.SensorControl.set_microphone(.Some(Microphone { device: 1, name: "Line" }))
+        assert ask(mut app, "microphone", "mute") == "Line cannot be muted."
+        assert ask(mut app, "microphone", "unmute") == "ok"
+        assert ask(mut app, "microphone", "louder") == "Expected status, mute, unmute, or toggle."
+    }
+}
+
+test "a click keeps the Mac awake for the configured time, through sleep and reloads" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let item = "{\"id\":\"k\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"2m\"}}"
+        write_items(item)?
+        let app = start("")?
+        assert labels() == ["Keep awake off"]
+        app.click(1, 0, 0, app.generation)
+        assert fake.SensorControl.awake() == .Some(false)
+        assert labels() == ["Keeping the Mac awake, 2m left"]
+        assert app.next_due_ns() == .Some(60 * SECOND_NS)
+        advance(60 * SECOND)
+        app.run_due()
+        assert labels() == ["Keeping the Mac awake, 1m left"]
+        // The display setting applies at once.
+        write_items(item.replace("\"2m\"", "\"2m\",\"display\":true"))?
+        app.reload()
+        assert labels() == ["Keeping the Mac awake, 1m left"]
+        assert fake.SensorControl.awake() == .Some(true)
+        app.suspend()
+        advance(60 * SECOND)
+        app.resume()
+        assert labels() == ["Keep awake off"]
+        assert fake.SensorControl.awake() == .None
+        assert app.next_due_ns() == .None
+    }
+}
+
+test "keep awake answers requests while an item shows it" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let hour = "{\"id\":\"h\",\"type\":\"text\",\"text\":\"h\",\"primaryAction\":{\"kind\":\"keepAwake\",\"value\":\"start:1h\"}}"
+        write_items("$hour,{\"id\":\"k\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"5m\"}}")?
+        let app = start("")?
+        app.click(1, 0, 0, app.generation)
+        assert labels() == ["h", "Keeping the Mac awake, 1h left"]
+        // Starting ignores the configured duration, unlike toggling.
+        assert ask(mut app, "keepAwake", "start") == "ok"
+        assert labels() == ["h", "Keeping the Mac awake until turned off"]
+        assert ask(mut app, "keepAwake", "toggle") == "ok"
+        assert fake.SensorControl.awake() == .None
+        assert ask(mut app, "keepAwake", "toggle") == "ok"
+        assert labels() == ["h", "Keeping the Mac awake, 5m left"]
+        assert ask(mut app, "keepAwake", "toggle", .Some("9m")) == "ok"
+        assert ask(mut app, "keepAwake", "toggle", .Some("9m")) == "ok"
+        assert labels() == ["h", "Keeping the Mac awake, 9m left"]
+        assert ask(mut app, "keepAwake", "start", .Some("9")) == DURATION_USE
+        assert ask(mut app, "keepAwake", "stop", .Some("9m")) == DURATION_USE
+
+        write_items(hour)?
+        app.reload()
+        assert fake.SensorControl.awake() == .None
+        assert ask(mut app, "keepAwake", "status") == "No active keepAwake item."
+
+        write_items("{\"id\":\"k\",\"type\":\"keepAwake\"}")?
+        app.reload()
+        fake.SensorControl.refuse_awake()
+        assert ask(mut app, "keepAwake", "start") == "Could not keep the Mac awake."
+        assert labels() == ["Keep awake off"]
+    }
+}

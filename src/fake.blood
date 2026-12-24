@@ -162,6 +162,13 @@ pub service SensorControl {
     fn set_battery(battery: Option<sbar.Battery>)
     fn set_volume(volume: sbar.Volume)
     fn set_network(connection: Option<sbar.Connection>)
+    fn set_devices(output: sbar.AudioDevice, input: sbar.AudioDevice)
+    fn set_microphone(microphone: Option<sbar.Microphone>)
+    fn set_bluetooth(bluetooth: Option<sbar.Bluetooth>)
+    /// Has `stay_awake` fail.
+    fn refuse_awake()
+    /// The `display` of the `stay_awake` in force.
+    fn awake() -> Option<bool>
     /// Adds to the CPU counters.
     fn spend_cpu(busy: u32, idle: u32)
     fn fail_cpu()
@@ -180,6 +187,12 @@ priv struct SensorState {
     battery: Option<sbar.Battery> = .Some(sbar.Battery { percentage: .Some(50), charging: false, plugged_in: false })
     volume: sbar.Volume = sbar.Volume { percentage: .Some(50), muted: false, available: true }
     network: Option<sbar.Connection> = .None
+    output: sbar.AudioDevice = .Disconnected
+    input: sbar.AudioDevice = .Disconnected
+    microphone: Option<sbar.Microphone> = .None
+    bluetooth: Option<sbar.Bluetooth> = .None
+    awake: Option<bool> = .None
+    refuses_awake: bool = false
     // Close enough to the end that tests cross it.
     cpu: Option<sbar.CpuTicks> = .Some(sbar.CpuTicks { busy: 4_294_967_290, idle: 0 })
     slept_ns: u64 = 0
@@ -199,6 +212,36 @@ pub layer Sensors: sbar.Sensors, SensorControl {
     fn changed() -> bool { false }
     fn battery() -> Option<sbar.Battery> { state.with_mutex { mut s => s.battery } }
     fn volume() -> sbar.Volume { state.with_mutex { mut s => s.volume } }
+    fn output_device() -> sbar.AudioDevice { state.with_mutex { mut s => s.output.clone() } }
+    fn input_device() -> sbar.AudioDevice { state.with_mutex { mut s => s.input.clone() } }
+    fn microphone() -> Option<sbar.Microphone> { state.with_mutex { mut s => s.microphone.clone() } }
+    fn mute_microphone(device: u32, muted: bool) -> bool {
+        state.with_mutex { mut s =>
+            let .Some(found) = s.microphone.clone() else { return false }
+            if found.device != device || !found.can_mute { return false }
+            found.muted = .Some(muted)
+            s.microphone = .Some(found)
+            true
+        }
+    }
+    fn set_microphone_level(device: u32, level: f64) -> bool {
+        state.with_mutex { mut s =>
+            let .Some(found) = s.microphone.clone() else { return false }
+            if found.device != device || !found.can_set_level { return false }
+            found.level = .Some(level)
+            s.microphone = .Some(found)
+            true
+        }
+    }
+    fn bluetooth() -> Option<sbar.Bluetooth> { state.with_mutex { mut s => s.bluetooth.clone() } }
+    fn stay_awake(display: bool) -> bool {
+        state.with_mutex { mut s =>
+            if s.refuses_awake { return false }
+            s.awake = .Some(display)
+            true
+        }
+    }
+    fn allow_sleep() { state.with_mutex { mut s => s.awake = .None } }
     fn network() -> Option<sbar.Connection> { state.with_mutex { mut s => s.network } }
     fn cpu() -> Option<sbar.CpuTicks> { state.with_mutex { mut s => s.cpu } }
     fn slept_ns() -> u64 { state.with_mutex { mut s => s.slept_ns } }
@@ -224,6 +267,16 @@ pub layer Sensors: sbar.Sensors, SensorControl {
     fn set_battery(battery: Option<sbar.Battery>) { state.with_mutex { mut s => s.battery = battery } }
     fn set_volume(volume: sbar.Volume) { state.with_mutex { mut s => s.volume = volume } }
     fn set_network(connection: Option<sbar.Connection>) { state.with_mutex { mut s => s.network = connection } }
+    fn set_devices(output: sbar.AudioDevice, input: sbar.AudioDevice) {
+        state.with_mutex { mut s =>
+            s.output = output.clone()
+            s.input = input.clone()
+        }
+    }
+    fn set_microphone(microphone: Option<sbar.Microphone>) { state.with_mutex { mut s => s.microphone = microphone.clone() } }
+    fn set_bluetooth(bluetooth: Option<sbar.Bluetooth>) { state.with_mutex { mut s => s.bluetooth = bluetooth.clone() } }
+    fn refuse_awake() { state.with_mutex { mut s => s.refuses_awake = true } }
+    fn awake() -> Option<bool> { state.with_mutex { mut s => s.awake } }
     fn spend_cpu(busy: u32, idle: u32) {
         state.with_mutex { mut s =>
             let before = s.cpu ?? sbar.CpuTicks { busy: 0, idle: 0 }

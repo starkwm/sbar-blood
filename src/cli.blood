@@ -9,6 +9,8 @@ Usage: sbar [start] [--config PATH]
        sbar query [--diagnostics | --displays] [--socket PATH]
        sbar trigger EVENT [JSON] [--socket PATH]
        sbar pomodoro (status | start | pause | resume | toggle | reset | skip) [--socket PATH]
+       sbar keep-awake (status | start | stop | toggle) [--duration DURATION] [--socket PATH]
+       sbar microphone (status | mute | unmute | toggle) [--socket PATH]
        sbar reload [--socket PATH]
        sbar stop [--socket PATH]
        sbar --version
@@ -34,14 +36,16 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "trigger", "pomodoro", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "trigger", "pomodoro", "keep-awake", "microphone", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
 
     let takes_config = command == "start" || command == "validate"
+    let takes_operation = command == "pomodoro" || command == "keep-awake" || command == "microphone"
     let config: Option<str> = .None
     let socket: Option<str> = .None
     let selector: Option<str> = .None
+    let duration: Option<str> = .None
     let operands: Vec<str> = []
     while at < arguments.len {
         let word = arguments[at].clone()
@@ -59,13 +63,19 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
             continue
         }
 
-        if command == "pomodoro" && !word.starts_with("-") && operands.is_empty() {
-            if !is_pomodoro_operation(word) { fail UsageError { message: "Unknown pomodoro operation '$word'." } }
+        if takes_operation && !word.starts_with("-") && operands.is_empty() {
+            let valid = match command {
+                "pomodoro" => is_pomodoro_operation(word)
+                "microphone" => is_microphone_operation(word)
+                _ => keep_awake_operation(word).is_some()
+            }
+            if !valid { fail UsageError { message: "Unknown $command operation '$word'." } }
             operands.push(word)
             continue
         }
 
-        let name = if takes_config { "--config" } else { "--socket" }
+        let timed = command == "keep-awake" && (word == "--duration" || word.starts_with("--duration="))
+        let name = if takes_config { "--config" } else if timed { "--duration" } else { "--socket" }
         let value = if word == name {
             if at >= arguments.len { fail UsageError { message: "Missing value for '$name'." } }
             at += 1
@@ -76,17 +86,27 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
             fail UsageError { message: "Unexpected argument '$word'." }
         }
         if value.is_empty() { fail UsageError { message: "The value for '$name' must not be empty." } }
-        if takes_config { config = .Some(expand_home(value)) } else { socket = .Some(expand_home(value)) }
+        if takes_config {
+            config = .Some(expand_home(value))
+        } else if timed {
+            duration = .Some(value)
+        } else {
+            socket = .Some(expand_home(value))
+        }
     }
 
     if command == "trigger" && operands.is_empty() { fail UsageError { message: "Missing the event to trigger." } }
-    if command == "pomodoro" && operands.is_empty() { fail UsageError { message: "Missing the pomodoro operation." } }
+    if takes_operation && operands.is_empty() { fail UsageError { message: "Missing the $command operation." } }
+    if duration.is_some() && operands[0] != "start" && operands[0] != "toggle" {
+        fail UsageError { message: "--duration applies only to start and toggle." }
+    }
     let payload: Option<std.json.Value> = .None
     if operands.len() == 2 {
         payload = .Some(try { std.json.Value.parse_bytes(std.bytes.of_str(operands[1]))? } catch {
             _ => fail UsageError { message: "The value for '${operands[0]}' is not valid JSON." }
         })
     }
+    if duration is .Some(text) { payload = .Some(.Str { value: text.clone() }) }
     if selector is .Some(name) { operands.push(name.clone()) }
 
     match command {
@@ -94,7 +114,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         "validate" => .Validate { config: config ?? default_config() }
         _ => .Send {
             request: ipc.message.ControlRequest {
-                command
+                command: if command == "keep-awake" { "keepAwake" } else { command.clone() }
                 arguments: if operands.is_empty() { [] } else { [operands[0].clone()] }
                 value: payload
             }
