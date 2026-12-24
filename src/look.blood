@@ -49,20 +49,29 @@ pub enum Reading {
     Network(Connection)
     /// Recent CPU use in percent, oldest first.
     Cpu(Vec<f64>)
+    /// These two are `.None` when the last reading failed.
+    Memory(Option<Memory>)
+    Disk(Option<DiskSpace>)
+    Throughput(Vec<InterfaceRates>)
+    /// What each player last announced, the most recent last.
+    Media(Vec<Playback>)
     Spaces(skylight.types.SpaceSnapshot)
 }
 
-pub fn present(item: Item, reading: Reading) -> Look {
+pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     if item.settings is .Spaces(settings) {
         let snapshot = if reading is .Spaces(found) { found.clone() } else { skylight.types.SpaceSnapshot {} }
         if settings.per_display { return Look { spaces: .Some(snapshot) } }
         return present_spaces(item, settings, snapshot, "")
     }
+    if item.settings is .Throughput(settings) {
+        return present_throughput(item, settings, if reading is .Throughput(found) { found.clone() } else { [] })
+    }
     let fields: Vec<Field> = [Field { name: "id", value: item.id.clone() }]
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
         .None => false
-        .Command(_) | .Cpu(_) => true
+        .Command(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) => true
         _ => reading != .None
     }
     let look = match item.settings {
@@ -71,6 +80,9 @@ pub fn present(item: Item, reading: Reading) -> Look {
             present_command(item, command, state, mut fields)
         }
         .Cpu(settings) => present_cpu(item, settings, if reading is .Cpu(found) { found.clone() } else { [] }, mut fields)
+        .Memory(settings) => present_memory(item, settings, if reading is .Memory(found) { found } else { .None }, mut fields)
+        .Disk(settings) => present_disk(item, settings, if reading is .Disk(found) { found } else { .None }, mut fields)
+        .Media(settings) => present_media(item, settings, if reading is .Media(found) { found.clone() } else { [] }, mut fields)
         .Battery(settings) => if reading is .Battery(battery) {
             present_battery(item, settings, battery, mut fields)
         } else {
@@ -86,7 +98,7 @@ pub fn present(item: Item, reading: Reading) -> Look {
         } else {
             present_missing(item)
         }
-        .None | .Spaces(_) => {
+        .None | .Spaces(_) | .Throughput(_) => {
             let text = if reading is .Text(found) { found.clone() } else { "" }
             fields.push(Field { name: "name", value: text.clone() })
             Look { text: text.clone(), label: text, symbol: item.symbol.clone() }

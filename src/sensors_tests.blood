@@ -34,8 +34,12 @@ test "this Mac's sensors can be read" {
     provide { SensorKit, Sensors.Live } {
         assert Sensors.open().is_some()
         defer Sensors.close()
-        Sensors.watch(Watched { battery: true, volume: true, network: true })
+        Sensors.watch(Watched { battery: true, volume: true, network: true, media: true })
         assert Sensors.cpu().is_some()
+        assert Sensors.memory().is_some()
+        let interfaces = Sensors.interfaces() ?? []
+        assert !interfaces.is_empty()
+        for interface in interfaces { assert interface.name != "lo0" && interface.index > 0 }
         if Sensors.battery() is .Some(battery) && battery.percentage is .Some(n) { assert n >= 0 && n <= 100 }
         if Sensors.volume().percentage is .Some(n) { assert n >= 0 && n <= 100 }
         Sensors.watch(Watched {})

@@ -1,6 +1,7 @@
 /// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
-/// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space, with
-/// `{{#separator}}..{{/separator}}` between them.
+/// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space and
+/// `{{#transfers}}..{{/transfers}}` for download and upload, with `{{#separator}}..{{/separator}}`
+/// between them.
 namespace sbar
 
 @derive(Eq, Show)
@@ -26,10 +27,12 @@ pub struct Rendered {
 }
 
 priv const MAX_DEPTH: u64 = 8
-priv const LIST: str = "workspaces"
 
 priv const SEPARATOR_USE: str = "Use {{#separator}}...{{/separator}} inside a collection loop."
 priv const LIST_USE: str = "Use collections as sections without a comparison. Collection sections cannot nest."
+
+/// Whether the field is a list. No type of item has more than one.
+priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" }
 
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
@@ -40,9 +43,16 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
         .Network => ["value", "id", "symbol", "status", "connected"]
         .Cpu => ["value", "id", "symbol", "percentage", "available"]
         .Spaces => [
-            "value", "id", "symbol", LIST, "separator", "name", "index", "workspaceId", "total", "active", "focused",
+            "value", "id", "symbol", "workspaces", "separator", "name", "index", "workspaceId", "total", "active", "focused",
             "visible", "fullscreen", "available", "first", "last",
         ]
+        .Memory => ["value", "id", "symbol", "used", "total", "percentage", "usedBytes", "totalBytes", "available"]
+        .Disk => ["value", "id", "symbol", "used", "free", "total", "percentage", "freeBytes", "totalBytes", "available"]
+        .Throughput => [
+            "value", "id", "symbol", "transfers", "separator", "download", "upload", "download.value", "download.unit",
+            "upload.value", "upload.unit", "direction", "number", "unit", "index", "total", "available", "first", "last",
+        ]
+        .Media => ["value", "id", "symbol", "title", "artist", "source", "status", "playing", "available"]
         _ => ["value", "id", "symbol"]
     }
 }
@@ -55,9 +65,12 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Battery => ["charging", "noBattery", "onBattery", "pluggedIn"]
             .Volume => ["available", "fixed", "muted", "unavailable"]
             .Network => ["cellular", "ethernet", "offline", "other", "wifi"]
+            .Media => ["paused", "playing", "stopped", "unknown"]
             _ => []
         }
-        "available" | "charging" | "pluggedIn" | "muted" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
+        "source" => ["Music", "Spotify"]
+        "direction" => ["download", "upload"]
+        "available" | "charging" | "pluggedIn" | "muted" | "playing" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
             | "last" => ["false", "true"]
         _ => []
     }
@@ -94,7 +107,7 @@ pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails 
         if !tag.starts_with("#") && !tag.starts_with("^") {
             check_name(names, tag, path)?
             if tag == "separator" { fail invalid(path, SEPARATOR_USE) }
-            if tag == LIST { fail invalid(path, LIST_USE) }
+            if is_list(tag) { fail invalid(path, LIST_USE) }
             tokens.push(.Value(tag))
             continue
         }
@@ -105,11 +118,11 @@ pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails 
         if name == "symbol" { fail invalid(path, "Use {{symbol}} as a value, not a section.") }
         let listing = false
         for index in open {
-            if section_name(tokens, index) == LIST { listing = true }
+            if is_list(section_name(tokens, index)) { listing = true }
         }
         let compared = equals < expression.len()
         if name == "separator" && (compared || tag.starts_with("^") || !listing) { fail invalid(path, SEPARATOR_USE) }
-        if name == LIST && (compared || listing) { fail invalid(path, LIST_USE) }
+        if is_list(name) && (compared || listing) { fail invalid(path, LIST_USE) }
         let expected: Option<str> = .None
         if compared {
             let value = expression[equals + 1..expression.len()].trim()
@@ -142,7 +155,7 @@ priv fn check_expected(kind: ItemType, name: str, value: str, path: str) fails {
     }
 }
 
-/// One entry of a `{{#workspaces}}` list.
+/// One entry of a list.
 @derive(Eq, Show)
 pub struct Entry {
     /// These come before the item's own fields of the same name.
@@ -160,33 +173,38 @@ pub struct Run {
     pub separator: bool = false
     /// Whether it stands for a name that is an icon.
     pub icon: bool = false
+    /// Whether a `{{symbol}}` was reached in it. Such a run can be without text.
+    pub symbol: bool = false
 }
-
-priv struct Renderer { runs: Vec<Run> = [], symbol: bool = false }
 
 /// Fills in the template. A field that is missing from `fields` counts as empty.
 pub fn Template.render(template: Template, fields: Vec<Field>) -> Rendered { template.render_list(fields, false, []) }
 
 /// Fills in a template that may list `entries`. `icon` says whether the item's own name is an icon.
 pub fn Template.render_list(template: Template, fields: Vec<Field>, icon: bool, entries: Vec<Entry>) -> Rendered {
-    let out = Renderer {}
+    let out: Vec<Run> = []
     render_tokens(template.tokens, 0, template.tokens.len(), Entry { fields: fields.clone(), icon }, .None, false, entries, mut out)
     let text = ""
-    for run in out.runs { text.push(run.text) }
-    Rendered { text, symbol: out.symbol, runs: out.runs.clone() }
+    let symbol = false
+    for run in out {
+        text.push(run.text)
+        if run.symbol { symbol = true }
+    }
+    Rendered { text, symbol, runs: out }
 }
 
-priv fn Renderer.add(mut out: Renderer, run: Run) {
-    if run.text.is_empty() { return }
-    if !out.runs.is_empty() {
-        let last = out.runs.len() - 1
-        let before = out.runs[last].clone()
+priv fn add_run(mut out: Vec<Run>, run: Run) {
+    if run.text.is_empty() && !run.symbol { return }
+    if !out.is_empty() {
+        let last = out.len() - 1
+        let before = out[last].clone()
         if !run.icon && !before.icon && before.entry == run.entry && before.separator == run.separator {
-            out.runs[last].text.push(run.text)
+            out[last].text.push(run.text)
+            out[last].symbol = before.symbol || run.symbol
             return
         }
     }
-    out.runs.push(run.clone())
+    out.push(run.clone())
 }
 
 priv fn render_tokens(
@@ -197,29 +215,28 @@ priv fn render_tokens(
     entry: Option<u64>,
     separator: bool,
     entries: Vec<Entry>,
-    mut out: Renderer,
+    mut out: Vec<Run>,
 ) {
     let at = start
     while at < stop {
         match tokens[at] {
-            .Literal(text) => out.add(Run { text: text.clone(), entry, separator })
+            .Literal(text) => add_run(mut out, Run { text: text.clone(), entry, separator })
             .Value(name) => {
-                if name == "symbol" { out.symbol = true }
                 let icon = scope.icon && (name == "name" || name == "value")
-                out.add(Run { text: value_of(scope.fields, name), entry, separator, icon })
+                add_run(mut out, Run { text: value_of(scope.fields, name), entry, separator, icon, symbol: name == "symbol" })
             }
             .Section { name, expected, inverted, end } => {
                 if name == "separator" {
                     if entry is .Some(index) && index + 1 < entries.len() {
                         render_tokens(tokens, at + 1, end, scope, entry, true, entries, mut out)
                     }
-                } else if name == LIST && !inverted {
+                } else if is_list(name) && !inverted {
                     render_entries(tokens, at + 1, end, scope, entries, mut out)
                 } else {
                     let value = value_of(scope.fields, name)
                     let present = match expected {
                         .Some(wanted) => value == wanted
-                        .None => if name == LIST { !entries.is_empty() } else { !value.is_empty() && value != "false" }
+                        .None => if is_list(name) { !entries.is_empty() } else { !value.is_empty() && value != "false" }
                     }
                     if present != inverted { render_tokens(tokens, at + 1, end, scope, entry, separator, entries, mut out) }
                 }
@@ -233,25 +250,24 @@ priv fn render_tokens(
 
 /// Renders the tokens once for each entry, leaving out entries that show nothing and the
 /// separator after the last one shown.
-priv fn render_entries(tokens: Vec<Token>, start: u64, stop: u64, scope: Entry, entries: Vec<Entry>, mut out: Renderer) {
-    let shown: Vec<Renderer> = []
+priv fn render_entries(tokens: Vec<Token>, start: u64, stop: u64, scope: Entry, entries: Vec<Entry>, mut out: Vec<Run>) {
+    let shown: Vec<Vec<Run>> = []
     for index in 0..entries.len() {
         let fields = entries[index].fields.clone()
         fields.push(flag("first", index == 0))
         fields.push(flag("last", index + 1 == entries.len()))
         for field in scope.fields { fields.push(field.clone()) }
-        let local = Renderer {}
+        let local: Vec<Run> = []
         render_tokens(tokens, start, stop, Entry { fields, icon: entries[index].icon }, .Some(index), false, entries, mut local)
-        let visible = local.symbol
-        for run in local.runs {
+        let visible = false
+        for run in local {
             if !run.separator { visible = true }
         }
         if visible { shown.push(move local) }
     }
     for index in 0..shown.len() {
-        if shown[index].symbol { out.symbol = true }
-        for run in shown[index].runs {
-            if !run.separator || index + 1 < shown.len() { out.runs.push(run.clone()) }
+        for run in shown[index] {
+            if !run.separator || index + 1 < shown.len() { out.push(run.clone()) }
         }
     }
 }

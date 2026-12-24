@@ -465,3 +465,66 @@ test "the bar hides on a display showing a full-screen application" {
         assert labels() == ["Finder", "divider", "12:00"]
     }
 }
+
+test "memory and throughput are sampled together, and reloading leaves their counters alone" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        fake.SensorControl.set_interfaces([InterfaceBytes { name: "en0", index: 1, received: 0, sent: 0 }])
+        write_items("{\"id\":\"t\",\"type\":\"throughput\"}")?
+        let app = start("")?
+        assert labels() == ["Network throughput unavailable"]
+        advance(SECOND)
+        write_items("{\"id\":\"t\",\"type\":\"throughput\"},{\"id\":\"m\",\"type\":\"memory\"}")?
+        app.reload()
+        assert labels() == ["Network throughput unavailable", "Memory usage 1 MEM / 4 MEM, 25%"]
+        assert app.next_due_ns() == .Some(SECOND_NS)
+        fake.SensorControl.set_interfaces([InterfaceBytes { name: "en0", index: 1, received: 200, sent: 100 }])
+        fake.SensorControl.set_memory(.None)
+        advance(SECOND)
+        app.run_due()
+        assert labels() == ["Download 100 B/s, Upload 50 B/s", "Memory usage unavailable"]
+        write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert app.next_due_ns() == .None
+    }
+}
+
+priv fn space(free: u64) -> Option<DiskVolume> { .Some(DiskVolume { resolved: "/x", mount: "/", free, total: 10 }) }
+
+test "disks are checked in the background, once for each path" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        let manual = "{\"id\":\"m\",\"type\":\"disk\",\"text\":\"\",\"refresh\":{\"mode\":\"manual\"},\"disk\":{\"path\":\"/a\"}}"
+        write_items("{\"id\":\"a\",\"type\":\"disk\",\"text\":\"\",\"disk\":{\"path\":\"/a\"}},$manual,{\"id\":\"home\",\"type\":\"disk\",\"text\":\"\"}")?
+        let app = start("")?
+        assert fake.SensorControl.checking() == ["/a", "/Users/me"]
+        assert labels() == ["Disk /a unavailable", "Disk /a unavailable", "Disk /Users/me unavailable"]
+        fake.SensorControl.finish_disk("/a", space(5))
+        app.sense()
+        fake.SensorControl.finish_disk("/a", space(4))
+        app.sense()
+        assert labels() == [
+            "Disk /a, 4 B free, 10 B total, 60% used", "Disk /a, 5 B free, 10 B total, 50% used", "Disk /Users/me unavailable"
+        ]
+        // Another path is another disk, even for an item that holds its value.
+        write_items(manual.replace("/a", "/b"))?
+        app.reload()
+        assert labels() == ["Disk /b unavailable"]
+    }
+}
+
+test "media follows its players until they quit, and is watched only while shown" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"m\",\"type\":\"media\"}")?
+        let app = start("")?
+        assert fake.SensorControl.watched() == Watched { media: true }
+        fake.SensorControl.announce(Announcement { player: .Spotify, state: .Some("Playing"), title: .Some("Song") })
+        app.sense()
+        assert labels() == ["Spotify, Playing, Song"]
+        app.application_quit("com.apple.Safari")
+        assert labels() == ["Spotify, Playing, Song"]
+        app.application_quit("com.spotify.client")
+        assert labels() == ["Spotify, Stopped"]
+        write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert fake.SensorControl.watched() == Watched {}
+    }
+}

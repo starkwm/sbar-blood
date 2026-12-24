@@ -1,0 +1,95 @@
+/// Playback in Music and Spotify, as they announce it, and how a `media` item shows it.
+namespace sbar
+
+/// From least to most worth showing.
+@derive(Copy, Eq, Show)
+pub enum PlaybackStatus { Unknown, Stopped, Paused, Playing }
+
+@derive(Eq, Show)
+pub struct Playback {
+    pub player: Player
+    pub status: PlaybackStatus
+    pub title: str = ""
+    pub artist: str = ""
+}
+
+/// Takes in what a player announced. `players` runs from the least to the most recently heard from.
+pub fn record_playback(mut players: Vec<Playback>, heard: Announcement) {
+    let previous = Playback { player: heard.player, status: .Unknown }
+    for playback in players {
+        if playback.player == heard.player { previous = playback.clone() }
+    }
+    let next = Playback {
+        player: heard.player
+        status: match (heard.state ?? "").trim().lower() {
+            "playing" => .Playing
+            "paused" => .Paused
+            "stopped" => .Stopped
+            _ => .Unknown
+        }
+    }
+    if next.status == .Playing || next.status == .Paused {
+        // A pause may leave out the track, and either may leave out the artist of the same track.
+        let same = if heard.title is .Some(title) { title.trim() == previous.title } else { next.status == .Paused }
+        if same {
+            next.title = previous.title.clone()
+            next.artist = previous.artist.clone()
+        }
+        if heard.title is .Some(title) { next.title = title.trim() }
+        if heard.artist is .Some(artist) { next.artist = artist.trim() }
+    }
+    players.retain { playback => playback.player != heard.player }
+    players.push(next)
+}
+
+priv fn rank(status: PlaybackStatus) -> u64 {
+    match status {
+        .Unknown => 0
+        .Stopped => 1
+        .Paused => 2
+        .Playing => 3
+    }
+}
+
+/// The player to show: the only one wanted, or else the most active, then the most recent.
+priv fn select_player(players: Vec<Playback>, wanted: Option<Player>) -> Option<Playback> {
+    let best: Option<Playback> = .None
+    for playback in players {
+        if wanted is .Some(player) && playback.player != player { continue }
+        if best is .Some(other) && rank(other.status) > rank(playback.status) { continue }
+        best = .Some(playback.clone())
+    }
+    best
+}
+
+fn present_media(item: Item, settings: MediaSettings, players: Vec<Playback>, mut fields: Vec<Field>) -> Look {
+    let selected = select_player(players, settings.player)
+    let known = selected.is_some()
+    let playback = selected ?? Playback { player: .Music, status: .Unknown }
+    let source = if !known { "" } else if playback.player == .Music { "Music" } else { "Spotify" }
+    let (status, wording, configured, standard): (str, str, Option<Symbol>, str) = match playback.status {
+        .Playing => ("playing", "Playing", settings.playing.clone(), "play.fill")
+        .Paused => ("paused", "Paused", settings.paused.clone(), "pause.fill")
+        .Stopped => ("stopped", "Stopped", settings.stopped.clone(), "stop.fill")
+        .Unknown => (
+            "unknown", if known { "Playback unavailable" } else { "Waiting for playback" }, settings.unavailable.clone(), "questionmark",
+        )
+    }
+    fields.push(flag("available", playback.status != .Unknown))
+    fields.push(Field { name: "title", value: playback.title.clone() })
+    fields.push(Field { name: "artist", value: playback.artist.clone() })
+    fields.push(Field { name: "source", value: source.clone() })
+    fields.push(Field { name: "status", value: status })
+    fields.push(flag("playing", playback.status == .Playing))
+
+    let track = [part.clone() for part in [playback.title.clone(), playback.artist.clone()] if !part.is_empty()]
+    let spoken = [part.clone() for part in [source, wording.clone(), playback.title.clone(), playback.artist.clone()] if !part.is_empty()]
+    Look {
+        text: if track.is_empty() { wording } else { std.text.join(track, " — ") }
+        label: std.text.join(spoken, ", ")
+        symbol: pick(item, settings.show_symbol, configured, standard)
+        hidden: (playback.status == .Paused && settings.hide_when_paused)
+            || (playback.status == .Stopped && settings.hide_when_stopped)
+            || (playback.status != .Playing && settings.hide_when_not_playing)
+    }
+}

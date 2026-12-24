@@ -1,0 +1,147 @@
+namespace sbar
+
+test "memory shows what is used of the total" {
+    provide { fake.Bar } {
+        let reading = Reading.Memory(.Some(Memory { used: 5, total: 8 }))
+        let shown = look("memory", "", reading)?
+        assert shown.text == "RAM 5 MEM"
+        assert shown.label == "Memory usage 5 MEM / 8 MEM, 63%"
+        assert name_of(shown) == "memorychip"
+        assert look("memory", ",\"text\":\"{{percentage}}% of {{total}}, {{usedBytes}}\"", reading)?.text == "63% of 8 MEM, 5"
+        let missing = look("memory", ",\"memory\":{\"symbols\":{\"unavailable\":\"u\"}}", .Memory(.None))?
+        assert missing.text == "RAM —"
+        assert name_of(missing) == "u"
+    }
+}
+
+test "a disk's color follows its free space, thresholds included" {
+    provide { fake.Bar } {
+        let settings = ",\"disk\":{\"path\":\"/data\",\"tints\":{\"normal\":\"#111111\",\"warning\":\"#222222\",\"critical\":\"#333333\",\"unavailable\":\"#444444\"}}"
+        let steps: Vec<(u64, str)> = [(201, "#111111"), (200, "#222222"), (101, "#222222"), (100, "#333333")]
+        for (free, tint) in steps {
+            assert look("disk", settings, .Disk(.Some(DiskSpace { free, total: 1000 })))?.tint == .Some(tint.clone())
+        }
+        let shown = look("disk", settings, .Disk(.Some(DiskSpace { free: 201, total: 1000 })))?
+        assert shown.text == "201 B free"
+        assert shown.label == "Disk /data, 201 B free, 1000 B total, 80% used"
+        let missing = look("disk", settings, .Disk(.None))?
+        assert missing.text == "— unavailable"
+        assert missing.tint == .Some("#444444")
+    }
+}
+
+priv fn mounted_at(path: str, mount: str) -> Option<DiskVolume> {
+    .Some(DiskVolume { resolved: path.clone(), mount: mount.clone(), free: 1, total: 2 })
+}
+
+test "an unmounted drive never shows the disk below it" {
+    let known: Option<DiskSpace> = .Some(DiskSpace { free: 1, total: 2 })
+    let drive = DiskWatch { path: "/Volumes/A/files" }
+    // The directory outlived its drive.
+    drive.record(mounted_at("/Volumes/A/files", "/"))
+    assert drive.checked
+    assert drive.space == .None
+    drive.record(mounted_at("/Volumes/A/files", "/Volumes/A"))
+    assert drive.space == known
+
+    let folder = DiskWatch { path: "/mnt/files" }
+    folder.record(mounted_at("/mnt/files", "/mnt"))
+    folder.record(mounted_at("/mnt/files", "/"))
+    assert folder.space == .None
+    folder.record(mounted_at("/mnt/files", "/mnt"))
+    assert folder.space == known
+    folder.record(.None)
+    assert folder.space == .None
+}
+
+priv fn bytes(name: str, received: u32, sent: u32, index: u32 = 1) -> InterfaceBytes {
+    InterfaceBytes { name: name.clone(), index, received, sent }
+}
+
+test "throughput measures each interface apart, starting one over when its counters do" {
+    let throughput = Throughput {}
+    throughput.record(.Some([bytes("a", 0, 0), bytes("b", 500, 500)]), 5 * SECOND_NS)
+    assert !throughput.has_rates()
+    throughput.record(.Some([bytes("a", 200, 20), bytes("b", 400, 600), bytes("c", 9, 9)]), 7 * SECOND_NS)
+    assert throughput.interfaces == [
+        InterfaceRates { name: "a", rates: [Rate { download: 100.0, upload: 10.0 }] }
+        InterfaceRates { name: "b", rates: [] }
+        InterfaceRates { name: "c", rates: [] }
+    ]
+    // The same name can come back as another interface.
+    throughput.record(.Some([bytes("a", 300, 30, 2), bytes("b", 400, 600)]), 8 * SECOND_NS)
+    assert throughput.interfaces == [
+        InterfaceRates { name: "a", rates: [] }
+        InterfaceRates { name: "b", rates: [Rate { download: 0.0, upload: 0.0 }] }
+    ]
+    throughput.record(.Some([bytes("b", 800, 600)]), 19 * SECOND_NS)
+    assert !throughput.has_rates()
+    throughput.record(.Some([bytes("b", 900, 600)]), 20 * SECOND_NS)
+    assert throughput.has_rates()
+    throughput.record(.None, 21 * SECOND_NS)
+    assert throughput == Throughput {}
+}
+
+test "rates scale to the unit that suits them" {
+    let steps: Vec<(f64, bool, str)> = [
+        (0.0, false, "0 B/s"), (0.5, false, "0.5 B/s"), (1023.0, false, "1023 B/s"), (1023.96, false, "1 KiB/s"),
+        (1536.0, false, "1.5 KiB/s"), (1048575.0, false, "1 MiB/s"), (5.0e12, false, "4656.6 GiB/s"), (125.0, true, "1 kbit/s"),
+        (1562500.0, true, "12.5 Mbit/s"),
+    ]
+    for (rate, bits, expected) in steps {
+        let (number, unit) = format_rate(rate, bits)
+        assert "$number $unit" == expected
+    }
+}
+
+priv fn transfers() -> Reading {
+    .Throughput([
+        InterfaceRates { name: "a", rates: [Rate { download: 1024.0, upload: 10.0 }, Rate { download: 3072.0, upload: 30.0 }] }
+        InterfaceRates { name: "b", rates: [Rate { download: 1024.0, upload: 0.0 }] }
+        InterfaceRates { name: "c", rates: [] }
+    ])
+}
+
+test "throughput adds up the chosen interfaces, all of which must have a rate" {
+    provide { fake.Bar } {
+        assert look("throughput", "", transfers())?.label == "Download 4 KiB/s, Upload 30 B/s"
+        assert look("throughput", ",\"throughput\":{\"interfaces\":[\"a\"],\"smoothingSamples\":2}", transfers())?.label
+            == "Download 2 KiB/s, Upload 20 B/s"
+        for name in ["c", "d"] {
+            let missing = look("throughput", ",\"throughput\":{\"interfaces\":[\"a\",\"$name\"]}", transfers())?
+            assert missing.text == "—"
+            assert name_of(missing) == "questionmark"
+            assert missing.spans.is_empty()
+        }
+    }
+}
+
+test "each direction has its own icon, unless the item has a symbol or shows none" {
+    provide { fake.Bar } {
+        let shown = look("throughput", "", transfers())?
+        assert shown.symbol == .None
+        assert shown.spans == [
+            Span { symbol: "arrow.down" }, Span { text: "4 KiB/s", gap: 4.0 }
+            Span { symbol: "arrow.up", gap: 4.0 }, Span { text: "30 B/s", gap: 4.0 }
+        ]
+        let right = look("throughput", ",\"symbolPosition\":\"right\"", transfers())?
+        assert [span.symbol.clone() for span in right.spans] == ["", "arrow.down", "", "arrow.up"]
+        let own = look("throughput", ",\"symbol\":\"network\"", transfers())?
+        assert name_of(own) == "network"
+        assert [span.text.clone() for span in own.spans] == ["4 KiB/s", "30 B/s"]
+        assert look("throughput", ",\"throughput\":{\"showSymbol\":false}", .None)?.symbol == .None
+    }
+}
+
+test "throughput templates list the transfers or name them" {
+    provide { fake.Bar } {
+        let icons = look("throughput", ",\"text\":\"{{#transfers}}{{symbol}}{{#separator}}/{{/separator}}{{/transfers}}\"", transfers())?
+        assert icons.spans == [Span { symbol: "arrow.down" }, Span { text: "/" }, Span { symbol: "arrow.up" }]
+        let down = look("throughput", ",\"text\":\"{{#transfers}}{{#direction=download}}{{number}}{{/direction}}{{/transfers}}\"", transfers())?
+        assert down.text == "4"
+        let named = look("throughput", ",\"text\":\"{{upload.value}}|{{download.unit}}|{{total}}\"", transfers())?
+        assert named.text == "30|KiB/s|2"
+        assert named.spans.is_empty()
+        assert look("throughput", ",\"text\":\"\"", transfers())?.text == ""
+    }
+}

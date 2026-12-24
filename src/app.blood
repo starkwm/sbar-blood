@@ -15,8 +15,14 @@ pub struct App {
     volume: Option<Volume> = .None
     network: Option<Connection> = .None
     cpu: CpuHistory = CpuHistory {}
-    /// When to sample the CPU next, while an item shows it.
-    cpu_due: Option<u64> = .None
+    memory: Option<Memory> = .None
+    throughput: Throughput = Throughput {}
+    /// One for each path that an item shows the disk of.
+    disks: Vec<DiskWatch> = []
+    /// What each player last announced, the most recent last.
+    players: Vec<Playback> = []
+    /// When to sample the CPU, memory, disks and throughput next, while an item shows one of them.
+    sample_due: Option<u64> = .None
     spaces: Option<skylight.types.SpaceSnapshot> = .None
     /// When to read the Spaces next, and how often they have been incomplete since they changed.
     spaces_due: Option<u64> = .None
@@ -50,7 +56,7 @@ pub struct Snapshot {
 
 /// How long a triggered command waits for further triggers.
 priv const TRIGGER_DELAY_NS: u64 = 50_000_000
-priv const CPU_INTERVAL_NS: u64 = 2_000_000_000
+priv const SAMPLE_INTERVAL_NS: u64 = 2_000_000_000
 /// How long to let a burst of Space changes settle.
 priv const SPACES_DELAY_NS: u64 = 50_000_000
 /// A desktop transition can leave the Spaces incomplete for a moment, so they are read again.
@@ -215,6 +221,15 @@ priv fn App.live(app: App, item: Item) -> Reading {
         .Network => if app.network is .Some(connection) { .Network(connection) } else { .None }
         .Spaces => if app.spaces is .Some(spaces) { .Spaces(spaces.clone()) } else { .None }
         .Cpu => if app.cpu.samples.is_empty() { .None } else { .Cpu(app.cpu.samples.clone()) }
+        .Memory => .Memory(app.memory)
+        .Disk => {
+            for watch in app.disks {
+                if watch.checked && Option<str>.Some(watch.path.clone()) == disk_path(item) { return .Disk(watch.space) }
+            }
+            .None
+        }
+        .Throughput => if app.throughput.has_rates() { .Throughput(app.throughput.interfaces.clone()) } else { .None }
+        .Media => .Media(app.players.clone())
         _ => .None
     }
 }
@@ -239,7 +254,27 @@ priv fn App.fill_snapshots(mut app: App) {
 /// Shows readings that have changed.
 pub fn App.sense(mut app: App) needs { Bar, Sensors } {
     app.read_sensors()
+    while Sensors.next_disk() is .Some(report) {
+        for watch in mut app.disks {
+            if watch.path == report.path { watch.record(report.volume) }
+        }
+    }
+    while Sensors.next_playback() is .Some(heard) {
+        if app.shows(.Media) { record_playback(mut app.players, heard) }
+    }
     app.fill_snapshots()
+    app.update()
+}
+
+/// A player that quits does not announce that it stopped.
+pub fn App.application_quit(mut app: App, bundle_id: str) needs { Bar } {
+    let player = match bundle_id {
+        "com.apple.Music" => Player.Music
+        "com.spotify.client" => Player.Spotify
+        _ => return
+    }
+    if !app.shows(.Media) { return }
+    record_playback(mut app.players, Announcement { player, state: .Some("Stopped") })
     app.update()
 }
 
@@ -289,22 +324,53 @@ priv fn App.read_sensors(mut app: App) needs { Sensors } {
     app.network = if app.shows(.Network) { Sensors.network() } else { .None }
 }
 
-priv fn App.sample_cpu(mut app: App) needs { Sensors, std.sys.Clock } {
+/// Reads what changes all the time. Unless `due`, counters that already have a first count are left
+/// for later, so that reloading does not measure a moment too short to mean anything.
+priv fn App.sample(mut app: App, due: bool) needs { Sensors, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    app.cpu.record(Sensors.cpu(), now)
-    app.cpu_due = .Some(now + CPU_INTERVAL_NS)
+    if app.shows(.Cpu) && (due || app.cpu == CpuHistory {}) { app.cpu.record(Sensors.cpu(), now) }
+    if app.shows(.Throughput) && (due || app.throughput == Throughput {}) { app.throughput.record(Sensors.interfaces(), now) }
+    if app.shows(.Memory) { app.memory = Sensors.memory() }
+    for watch in app.disks { Sensors.check_disk(watch.path) }
+    if due || app.sample_due.is_none() { app.sample_due = .Some(now + SAMPLE_INTERVAL_NS) }
     app.fill_snapshots()
+}
+
+/// The path whose disk the item shows.
+priv fn disk_path(item: Item) -> Option<str> { if item.settings is .Disk(settings) { .Some(settings.path.clone()) } else { .None } }
+
+/// Watches the disks that items show, keeping what is known of those already watched.
+priv fn App.start_disks(mut app: App) {
+    let disks: Vec<DiskWatch> = []
+    for index in 0..app.config.items.len() {
+        if !app.config.is_active(index) { continue }
+        let .Some(path) = disk_path(app.config.items[index]) else { continue }
+        let watch = DiskWatch { path }
+        for old in app.disks {
+            if old.path == watch.path { watch = old.clone() }
+        }
+        if !disks.contains(watch) { disks.push(watch) }
+    }
+    app.disks = move disks
 }
 
 /// Watches what the items show, and nothing else.
 priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
-    Sensors.watch(Watched { battery: app.shows(.Battery), volume: app.shows(.Volume), network: app.shows(.Network) })
+    Sensors.watch(Watched {
+        battery: app.shows(.Battery)
+        volume: app.shows(.Volume)
+        network: app.shows(.Network)
+        media: app.shows(.Media)
+    })
     app.read_sensors()
-    if !app.shows(.Cpu) {
-        app.cpu = CpuHistory {}
-        app.cpu_due = .None
-    } else if app.cpu_due.is_none() {
-        app.sample_cpu()
+    app.start_disks()
+    if !app.shows(.Media) { app.players.clear() }
+    if !app.shows(.Cpu) { app.cpu = CpuHistory {} }
+    if !app.shows(.Throughput) { app.throughput = Throughput {} }
+    if app.shows(.Cpu) || app.shows(.Memory) || app.shows(.Disk) || app.shows(.Throughput) {
+        app.sample(false)
+    } else {
+        app.sample_due = .None
     }
 }
 
@@ -319,7 +385,7 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, Se
         if !app.config.is_active(index) { continue }
         let unchanged = false
         for old in previous.items {
-            if old.id == item.id && old.kind == item.kind && old.refresh == item.refresh { unchanged = same_script(old, item) }
+            if old.id == item.id && old.kind == item.kind && old.refresh == item.refresh { unchanged = same_source(old, item) }
         }
 
         if item.kind == .Command {
@@ -355,7 +421,9 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, Se
     for at in starting { app.start_command(at) }
 }
 
-priv fn same_script(a: Item, b: Item) -> bool {
+/// Whether two items of the same type get their values from the same place.
+priv fn same_source(a: Item, b: Item) -> bool {
+    if disk_path(a) != disk_path(b) { return false }
     let .Command(first) = a.settings else { return true }
     let .Command(second) = b.settings else { return false }
     first.runs_like(second)
@@ -365,7 +433,7 @@ priv fn same_script(a: Item, b: Item) -> bool {
 /// as it does without a refresh policy.
 priv fn holds_value(item: Item) -> bool {
     match item.kind {
-        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Spaces => {}
+        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Spaces => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -430,7 +498,7 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
 
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
-    let next = earliest(app.cpu_due, app.spaces_due)
+    let next = earliest(app.sample_due, app.spaces_due)
     for run in app.commands { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
     let .Some(due) = next else { return .None }
@@ -447,7 +515,7 @@ priv fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// Refreshes every item whose time has come.
 pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    if app.cpu_due is .Some(due) && due <= now { app.sample_cpu() }
+    if app.sample_due is .Some(due) && due <= now { app.sample(true) }
     if app.spaces_due is .Some(due) && due <= now { app.check_spaces() }
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
@@ -483,7 +551,7 @@ priv fn App.answers(app: App, id: str, event: str) -> bool {
     if item.refresh is .Some(refresh) { refresh.event == .Some(event.clone()) } else { false }
 }
 
-/// Stops commands, CPU sampling and reading Spaces while the Mac sleeps.
+/// Stops commands, sampling and reading Spaces while the Mac sleeps.
 pub fn App.suspend(mut app: App) needs { Shell } {
     for run in app.commands {
         if run.job != 0 { Shell.cancel(run.job) }
@@ -491,7 +559,8 @@ pub fn App.suspend(mut app: App) needs { Shell } {
     app.commands.clear()
     app.snapshots.clear()
     app.cpu = CpuHistory {}
-    app.cpu_due = .None
+    app.throughput = Throughput {}
+    app.sample_due = .None
     app.spaces_due = .None
 }
 

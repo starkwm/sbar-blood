@@ -1,0 +1,265 @@
+/// Memory, disk and throughput items: what they remember between readings, and how they look.
+namespace sbar
+
+fn present_memory(item: Item, settings: MemorySettings, memory: Option<Memory>, mut fields: Vec<Field>) -> Look needs { Bar } {
+    fields.push(flag("available", memory.is_some()))
+    let .Some(found) = memory else {
+        return Look {
+            text: "RAM —"
+            label: "Memory usage unavailable"
+            symbol: pick(item, settings.show_symbol, settings.unavailable, "questionmark")
+        }
+    }
+    let used = Bar.format_bytes(found.used, true)
+    let total = Bar.format_bytes(found.total, true)
+    let percentage = percent(found.used, found.total)
+    fields.push(Field { name: "used", value: used.clone() })
+    fields.push(Field { name: "total", value: total.clone() })
+    fields.push(Field { name: "percentage", value: "$percentage" })
+    fields.push(Field { name: "usedBytes", value: "${found.used}" })
+    fields.push(Field { name: "totalBytes", value: "${found.total}" })
+    Look {
+        text: "RAM $used"
+        label: "Memory usage $used / $total, $percentage%"
+        symbol: pick(item, settings.show_symbol, settings.available, "memorychip")
+    }
+}
+
+priv fn percent(part: u64, whole: u64) -> i64 { std.f64.round(part.to_f64() / whole.to_f64() * 100.0).to_i64() }
+
+/// Space on a volume, in bytes.
+@derive(Copy, Eq, Show)
+pub struct DiskSpace { pub free: u64, pub total: u64 }
+
+/// What is known of the volume holding `path`.
+@derive(Eq, Show)
+pub struct DiskWatch {
+    pub path: str
+    /// Whether a check has finished.
+    pub checked: bool = false
+    pub space: Option<DiskSpace> = .None
+    /// Where the volume was mounted when first read.
+    mount: str = ""
+}
+
+/// Takes in a check of its path. Once `path` has been read, only the same mount point counts, so an
+/// unmounted drive never shows the disk below it.
+pub fn DiskWatch.record(mut watch: DiskWatch, volume: Option<DiskVolume>) {
+    watch.checked = true
+    watch.space = .None
+    let .Some(found) = volume else { return }
+    if found.total == 0 || found.free > found.total || is_leftover(found) { return }
+    if !watch.mount.is_empty() && watch.mount != found.mount { return }
+    watch.mount = found.mount.clone()
+    watch.space = .Some(DiskSpace { free: found.free, total: found.total })
+}
+
+/// Whether it is a directory in `/Volumes` that an unmounted drive left behind.
+priv fn is_leftover(volume: DiskVolume) -> bool {
+    if !volume.resolved.starts_with("/Volumes/") { return false }
+    let expected = "/Volumes/${volume.resolved.split("/")[2]}"
+    volume.mount != expected && !volume.mount.starts_with("$expected/")
+}
+
+fn present_disk(item: Item, settings: DiskSettings, space: Option<DiskSpace>, mut fields: Vec<Field>) -> Look needs { Bar } {
+    fields.push(flag("available", space.is_some()))
+    let .Some(found) = space else {
+        return Look {
+            text: "— unavailable"
+            label: "Disk ${settings.path} unavailable"
+            symbol: pick(item, settings.show_symbol, settings.unavailable.symbol, "questionmark")
+            tint: settings.unavailable.tint.clone()
+        }
+    }
+    let used = found.total - found.free
+    let free = Bar.format_bytes(found.free, false)
+    let total = Bar.format_bytes(found.total, false)
+    let percentage = percent(used, found.total)
+    fields.push(Field { name: "used", value: Bar.format_bytes(used, false) })
+    fields.push(Field { name: "free", value: free.clone() })
+    fields.push(Field { name: "total", value: total.clone() })
+    fields.push(Field { name: "percentage", value: "$percentage" })
+    fields.push(Field { name: "freeBytes", value: "${found.free}" })
+    fields.push(Field { name: "totalBytes", value: "${found.total}" })
+    let left = found.free.to_f64() / found.total.to_f64() * 100.0
+    Look {
+        text: "$free free"
+        label: "Disk ${settings.path}, $free free, $total total, $percentage% used"
+        symbol: pick(item, settings.show_symbol, settings.available, "internaldrive")
+        tint: if left <= settings.critical_threshold.to_f64() { settings.critical_tint.clone() }
+            else if left <= settings.warning_threshold.to_f64() { settings.warning_tint.clone() }
+            else { settings.normal_tint.clone() }
+    }
+}
+
+/// Bytes a second.
+@derive(Copy, Eq, Show)
+pub struct Rate { pub download: f64, pub upload: f64 }
+
+/// The recent rates of a network interface, oldest first.
+@derive(Eq, Show)
+pub struct InterfaceRates { pub name: str, pub rates: Vec<Rate> }
+
+/// The recent rates of every network interface, from successive counts.
+@derive(Eq)
+pub struct Throughput {
+    pub interfaces: Vec<InterfaceRates> = []
+    counts: Vec<InterfaceBytes> = []
+    at: u64 = 0
+}
+
+/// Adds the rates since the last call. A failed read, or too long a gap, starts over; an interface
+/// that is new, or whose counters went back, starts over alone.
+pub fn Throughput.record(mut throughput: Throughput, counts: Option<Vec<InterfaceBytes>>, now: u64) {
+    let .Some(found) = counts else {
+        throughput = Throughput {}
+        return
+    }
+    let elapsed = now - throughput.at
+    let interfaces: Vec<InterfaceRates> = []
+    for count in found {
+        let rates: Vec<Rate> = []
+        for i in 0..throughput.counts.len() {
+            let before = throughput.counts[i]
+            if before.name != count.name || before.index != count.index { continue }
+            if elapsed == 0 || elapsed > MAX_GAP_NS || count.received < before.received || count.sent < before.sent { continue }
+            let seconds = elapsed.to_f64() / 1.0e9
+            rates = throughput.interfaces[i].rates.clone()
+            rates.push(Rate {
+                download: (count.received - before.received).to_f64() / seconds
+                upload: (count.sent - before.sent).to_f64() / seconds
+            })
+            if rates.len() > MAX_SAMPLES { rates = rates.slice(1, rates.len()) }
+        }
+        interfaces.push(InterfaceRates { name: count.name.clone(), rates })
+    }
+    throughput.interfaces = interfaces
+    throughput.counts = found.clone()
+    throughput.at = now
+}
+
+pub fn Throughput.has_rates(throughput: Throughput) -> bool {
+    for interface in throughput.interfaces {
+        if !interface.rates.is_empty() { return true }
+    }
+    false
+}
+
+/// The sum over the chosen interfaces, each averaged over its last `count` rates. Every interface in
+/// `names` must have one; without names, any will do.
+priv fn total_rate(interfaces: Vec<InterfaceRates>, names: Vec<str>, count: u64) -> Option<Rate> {
+    let total = Rate { download: 0.0, upload: 0.0 }
+    let added: u64 = 0
+    for interface in interfaces {
+        let rates = interface.rates
+        if rates.is_empty() || (!names.is_empty() && !names.contains(interface.name)) { continue }
+        let used = if rates.len() < count { rates.len() } else { count }
+        let sum = Rate { download: 0.0, upload: 0.0 }
+        for i in rates.len() - used..rates.len() {
+            sum.download += rates[i].download
+            sum.upload += rates[i].upload
+        }
+        total.download += sum.download / used.to_f64()
+        total.upload += sum.upload / used.to_f64()
+        added += 1
+    }
+    if added == 0 || added < names.len() { .None } else { .Some(total) }
+}
+
+/// The number and unit of a rate, to at most one decimal place.
+fn format_rate(bytes: f64, bits: bool) -> (str, str) {
+    let base = if bits { 1000.0 } else { 1024.0 }
+    let units: Vec<str> = if bits { ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"] } else { ["B/s", "KiB/s", "MiB/s", "GiB/s"] }
+    let value = if bits { bytes * 8.0 } else { bytes }
+    let unit: u64 = 0
+    // Rounding can carry a value over into the next unit.
+    while std.f64.round(value * 10.0) >= base * 10.0 && unit + 1 < units.len() {
+        value /= base
+        unit += 1
+    }
+    let tenths = std.f64.round(value * 10.0).to_u64()
+    let fraction = if tenths % 10 == 0 { "" } else { ".${tenths % 10}" }
+    ("${tenths / 10}$fraction", units[unit].clone())
+}
+
+/// The space around an icon in a throughput item.
+priv const ICON_GAP: f64 = 4.0
+
+/// `{{#transfers}}{{symbol}}{{value}}{{/transfers}}{{^transfers}}{{value}}{{/transfers}}`
+priv fn standard_transfers() -> Template {
+    Template {
+        tokens: [
+            .Section { name: "transfers", expected: .None, inverted: false, end: 3 }
+            .Value("symbol")
+            .Value("value")
+            .Section { name: "transfers", expected: .None, inverted: true, end: 5 }
+            .Value("value")
+        ]
+    }
+}
+
+fn present_throughput(item: Item, settings: ThroughputSettings, interfaces: Vec<InterfaceRates>) -> Look {
+    let entries: Vec<Entry> = []
+    let fields: Vec<Field> = [Field { name: "id", value: item.id.clone() }]
+    let values: Vec<str> = []
+    let spoken: Vec<str> = []
+    if total_rate(interfaces, settings.interfaces, settings.smoothing_samples) is .Some(rate) {
+        let transfers: Vec<(str, str, f64)> = [("download", "Download", rate.download), ("upload", "Upload", rate.upload)]
+        for (direction, name, bytes) in transfers {
+            let (number, unit) = format_rate(bytes, settings.bits)
+            let value = "$number $unit"
+            fields.push(Field { name: direction.clone(), value: value.clone() })
+            fields.push(Field { name: "$direction.value", value: number.clone() })
+            fields.push(Field { name: "$direction.unit", value: unit.clone() })
+            entries.push(Entry {
+                fields: [
+                    Field { name: "direction", value: direction.clone() }
+                    Field { name: "value", value: value.clone() }
+                    Field { name: "number", value: number }
+                    Field { name: "unit", value: unit }
+                    Field { name: "index", value: "${entries.len() + 1}" }
+                ]
+            })
+            spoken.push("$name $value")
+            values.push(value)
+        }
+    }
+    let available = !entries.is_empty()
+    fields.push(flag("available", available))
+    fields.push(Field { name: "total", value: "${entries.len()}" })
+    fields.push(Field { name: "value", value: if available { std.text.join(values, " ") } else { "—" } })
+
+    let template = if item.text is .Some(own) { own.clone() } else { standard_transfers() }
+    let rendered = template.render_list(fields, false, entries)
+    let look = Look {
+        text: std.text.join([run.text.clone() for run in rendered.runs], if item.text.is_none() { " " } else { "" })
+        label: if available { std.text.join(spoken, ", ") } else { "Network throughput unavailable" }
+    }
+    if settings.show_symbol && (!template.has_symbol() || rendered.symbol || item.text.is_none()) {
+        if item.symbol.is_some() || !available { look.symbol = pick(item, true, settings.unavailable, "questionmark") }
+    }
+
+    let listed = false
+    for run in rendered.runs {
+        if run.entry.is_some() { listed = true }
+    }
+    if !listed { return look }
+    for run in rendered.runs {
+        let parts: Vec<Span> = []
+        if !run.text.is_empty() { parts.push(Span { text: run.text.clone() }) }
+        if run.symbol && run.entry is .Some(at) && settings.show_symbol && item.symbol.is_none() {
+            let icon = if at == 0 { pick(item, true, settings.download, "arrow.down") } else { pick(item, true, settings.upload, "arrow.up") }
+            if icon is .Some(symbol) {
+                let span = Span { symbol: symbol.name.clone(), symbol_font: symbol.font.clone(), symbol_size: symbol.size ?? 0.0 }
+                parts.push(span)
+                if !item.symbol_right { parts.reverse() }
+            }
+        }
+        for i in 0..parts.len() {
+            let part = parts[i].clone()
+            if i > 0 || (item.text.is_none() && !look.spans.is_empty()) { part.gap = ICON_GAP }
+            look.spans.push(part)
+        }
+    }
+    look
+}

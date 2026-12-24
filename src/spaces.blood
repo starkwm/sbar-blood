@@ -153,6 +153,7 @@ pub fn present_spaces(item: Item, settings: SpacesSettings, snapshot: skylight.t
     }
     if !styled { return look }
     for run in rendered.runs {
+        if run.text.is_empty() { continue }
         let from = if run.entry is .Some(at) { Option<SpaceEntry>.Some(listed[at].clone()) } else { current.clone() }
         let highlighted = run.entry.is_some() && !run.separator && from is .Some(entry) && entry.active
         let span = Span {

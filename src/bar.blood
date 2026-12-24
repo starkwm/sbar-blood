@@ -12,6 +12,8 @@ pub struct Span {
     /// Empty for the item's own.
     pub tint: str = ""
     pub bold: bool = false
+    /// Points of empty space before it.
+    pub gap: f64 = 0.0
 }
 
 /// Symbol and text drawn together. An empty string leaves that part out.
@@ -146,6 +148,10 @@ pub service Bar {
     fn close_popups(depth: u64)
     fn format_date(format: DateFormat) -> str
     fn is_time_zone(name: str) -> bool
+    /// Formats a size as macOS does, counting 1024 bytes to the kilobyte for memory and 1000 otherwise.
+    fn format_bytes(count: u64, memory: bool) -> str
+    /// Replaces a leading `~` with the home directory.
+    fn expand_path(path: str) -> str
     fn open_url(url: str) -> bool
     /// Takes an absolute path or a bundle identifier.
     fn open_application(name: str) -> bool
@@ -168,6 +174,8 @@ pub extern service AppKit {
     fn close_popups(depth: u32) = "sbar_close_popups"
     fn is_time_zone(name: [u8]) -> i32 = "sbar_is_time_zone"
     fn format_date(format: [u8], mut out: [u8]) -> i64 = "sbar_format_date"
+    fn format_bytes(count: u64, memory: i32, mut out: [u8]) -> i64 = "sbar_format_bytes"
+    fn expand_path(path: [u8], mut out: [u8]) -> i64 = "sbar_expand_path"
     fn open_url(url: [u8]) -> i32 = "sbar_open_url"
     fn open_application(name: [u8]) -> i32 = "sbar_open_application"
 }
@@ -226,6 +234,16 @@ pub layer Bar.Live: Bar needs { AppKit } {
         text_of(out, count)
     }
     fn is_time_zone(name: str) -> bool { AppKit.is_time_zone(std.bytes.of_str(name)) != 0 }
+    fn format_bytes(count: u64, memory: bool) -> str {
+        let out = buffer()
+        let length = AppKit.format_bytes(count, if memory { 1 } else { 0 }, mut out.items.slice_mut(0, OUTPUT_BYTES))
+        text_of(out, length)
+    }
+    fn expand_path(path: str) -> str {
+        let out = buffer()
+        let length = AppKit.expand_path(std.bytes.of_str(path), mut out.items.slice_mut(0, OUTPUT_BYTES))
+        text_of(out, length)
+    }
     fn open_url(url: str) -> bool { AppKit.open_url(std.bytes.of_str(url)) != 0 }
     fn open_application(name: str) -> bool { AppKit.open_application(std.bytes.of_str(name)) != 0 }
     fn stop() { AppKit.stop() }

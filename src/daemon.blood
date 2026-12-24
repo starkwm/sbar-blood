@@ -96,6 +96,7 @@ pub fn run_daemon(path: str) needs {
         let .Some(event) = next else { break }
         match event {
             .App(.Activated(front)) => app.set_front_application(front.name)
+            .App(.Quit(old)) => app.application_quit(old.bundle_id ?? "")
             .Timer(id) if id == TICK => {
                 app.update()
                 schedule_tick(l)

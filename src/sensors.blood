@@ -1,4 +1,4 @@
-/// Battery, volume, network and CPU readings from macOS.
+/// Power, sound, network, CPU, memory, disk and playback readings from macOS.
 namespace sbar
 
 /// `percentage` is `.None` on a Mac without a battery.
@@ -18,7 +18,35 @@ pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
 pub struct CpuTicks { pub busy: u32, pub idle: u32 }
 
 @derive(Copy, Eq, Show)
-pub struct Watched { pub battery: bool = false, pub volume: bool = false, pub network: bool = false }
+pub struct Watched { pub battery: bool = false, pub volume: bool = false, pub network: bool = false, pub media: bool = false }
+
+/// Memory in bytes. `used` is active, wired and compressed memory.
+@derive(Copy, Eq, Show)
+pub struct Memory { pub used: u64, pub total: u64 }
+
+/// The volume holding a path, in bytes. `resolved` is the path without symbolic links.
+@derive(Eq, Show)
+pub struct DiskVolume { pub resolved: str, pub mount: str, pub free: u64, pub total: u64 }
+
+/// `volume` is `.None` when nothing is at `path`.
+@derive(Eq, Show)
+pub struct DiskReport { pub path: str, pub volume: Option<DiskVolume> }
+
+/// Bytes a network interface has carried, in counters that start over at 4 GB.
+@derive(Eq, Show)
+pub struct InterfaceBytes { pub name: str, pub index: u32, pub received: u32, pub sent: u32 }
+
+@derive(Copy, Eq, Show)
+pub enum Player { Music, Spotify }
+
+/// What a player announced, without the parts it left out.
+@derive(Eq, Show)
+pub struct Announcement {
+    pub player: Player
+    pub state: Option<str> = .None
+    pub title: Option<str> = .None
+    pub artist: Option<str> = .None
+}
 
 pub service Sensors {
     /// Returns a descriptor that is readable after a watched reading changes.
@@ -32,8 +60,25 @@ pub service Sensors {
     /// `.None` until macOS first reports it, soon after watching starts.
     fn network() -> Option<Connection>
     fn cpu() -> Option<CpuTicks>
+    fn memory() -> Option<Memory>
+    /// Every interface but loopback.
+    fn interfaces() -> Option<Vec<InterfaceBytes>>
+    /// Looks up the volume holding `path` in the background, unless that is already under way.
+    fn check_disk(path: str)
+    /// Takes a finished check.
+    fn next_disk() -> Option<DiskReport>
+    /// Takes the oldest change in playback.
+    fn next_playback() -> Option<Announcement>
     fn close()
 }
+
+/// Matches `DiskResult` in sensors.c.
+@repr(C) @derive(Copy)
+pub struct DiskResult { found: u32 = 0, path: u32 = 0, resolved: u32 = 0, mount: u32 = 0, free: u64 = 0, total: u64 = 0 }
+
+/// Matches `PlaybackResult` in sensors.c.
+@repr(C) @derive(Copy)
+pub struct PlaybackResult { player: i32 = 0, state: i32 = 0, title: i32 = 0, artist: i32 = 0 }
 
 pub extern service SensorKit {
     fn open() -> i32 = "sbar_sensors_open"
@@ -43,10 +88,46 @@ pub extern service SensorKit {
     fn volume(mut percentage: i32, mut muted: i32) -> i32 = "sbar_volume"
     fn network() -> i32 = "sbar_network"
     fn cpu(mut busy: u32, mut idle: u32) -> i32 = "sbar_cpu"
+    fn memory(mut used: u64, mut total: u64) -> i32 = "sbar_memory"
+    fn interfaces(mut out: [u8]) -> i64 = "sbar_interfaces"
+    fn check_disk(path: [u8]) = "sbar_disk_check"
+    fn next_disk(mut result: DiskResult, mut out: [u8]) -> i32 = "sbar_disk_next"
+    fn next_playback(mut result: PlaybackResult, mut out: [u8]) -> i32 = "sbar_playback_next"
     fn close() = "sbar_sensors_close"
 }
 
 priv fn known(percentage: i32) -> Option<i64> { if percentage < 0 { .None } else { .Some(percentage.to_i64()) } }
+
+priv const TEXT_BYTES: u64 = 16_384
+
+priv fn text_buffer() -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(TEXT_BYTES)
+    for _ in 0..TEXT_BYTES { out.push(0) }
+    out
+}
+
+/// Takes the next `length` bytes, moving `at` past them.
+priv fn take_text(bytes: Vec<u8>, mut at: u64, length: u64) -> str {
+    let start = at
+    at += length
+    std.text.from_utf8_lossy(bytes.slice(start, at))
+}
+
+/// The same for a length of -1, meaning there is no text.
+priv fn take_optional(bytes: Vec<u8>, mut at: u64, length: i32) -> Option<str> {
+    if length < 0 { .None } else { .Some(take_text(bytes, mut at, length.to_u64())) }
+}
+
+/// Reads a line of `name index received sent`.
+priv fn parse_interface(line: str) -> InterfaceBytes fails { std.Malformed, std.Overflow } {
+    let parts = line.split(" ")
+    InterfaceBytes {
+        name: parts[0].clone()
+        index: std.num.parse_u64(parts[1])?.to_u32()
+        received: std.num.parse_u64(parts[2])?.to_u32()
+        sent: std.num.parse_u64(parts[3])?.to_u32()
+    }
+}
 
 pub layer Sensors.Live: Sensors needs { SensorKit } {
     fn open() -> Option<i32> {
@@ -58,6 +139,7 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         if readings.battery { wanted += 1 }
         if readings.volume { wanted += 2 }
         if readings.network { wanted += 4 }
+        if readings.media { wanted += 8 }
         SensorKit.watch(wanted)
     }
     fn changed() -> bool { SensorKit.changed() != 0 }
@@ -89,6 +171,45 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         let idle: u32 = 0
         if SensorKit.cpu(mut busy, mut idle) == 0 { return .None }
         .Some(CpuTicks { busy, idle })
+    }
+    fn memory() -> Option<Memory> {
+        let used: u64 = 0
+        let total: u64 = 0
+        if SensorKit.memory(mut used, mut total) == 0 || total == 0 || used > total { return .None }
+        .Some(Memory { used, total })
+    }
+    fn interfaces() -> Option<Vec<InterfaceBytes>> {
+        let out = text_buffer()
+        let length = SensorKit.interfaces(mut out.items.slice_mut(0, TEXT_BYTES))
+        if length < 0 { return .None }
+        let found: Vec<InterfaceBytes> = []
+        for line in std.text.from_utf8_lossy(out.slice(0, length.to_u64())).lines() {
+            let parsed: Option<InterfaceBytes> = try parse_interface(line)
+            if parsed is .Some(interface) { found.push(interface.clone()) }
+        }
+        .Some(found)
+    }
+    fn check_disk(path: str) { SensorKit.check_disk(std.bytes.of_str(path)) }
+    fn next_disk() -> Option<DiskReport> {
+        let result = DiskResult {}
+        let out = text_buffer()
+        if SensorKit.next_disk(mut result, mut out.items.slice_mut(0, TEXT_BYTES)) == 0 { return .None }
+        let at: u64 = 0
+        let path = take_text(out, mut at, result.path.to_u64())
+        if result.found == 0 { return .Some(DiskReport { path, volume: .None }) }
+        let resolved = take_text(out, mut at, result.resolved.to_u64())
+        let mount = take_text(out, mut at, result.mount.to_u64())
+        .Some(DiskReport { path, volume: .Some(DiskVolume { resolved, mount, free: result.free, total: result.total }) })
+    }
+    fn next_playback() -> Option<Announcement> {
+        let result = PlaybackResult {}
+        let out = text_buffer()
+        if SensorKit.next_playback(mut result, mut out.items.slice_mut(0, TEXT_BYTES)) == 0 { return .None }
+        let at: u64 = 0
+        let state = take_optional(out, mut at, result.state)
+        let title = take_optional(out, mut at, result.title)
+        let artist = take_optional(out, mut at, result.artist)
+        .Some(Announcement { player: if result.player == 0 { .Music } else { .Spotify }, state, title, artist })
     }
     fn close() { SensorKit.close() }
 }

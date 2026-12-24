@@ -145,7 +145,7 @@ priv fn measure_section(config: Configuration, section: Section, looks: Vec<Look
 /// Whether the item can shrink: its text can be any length, and nothing fixes its width.
 priv fn is_flexible(config: Configuration, entry: Placed) -> bool {
     match config.items[entry.index].kind {
-        .Text | .FrontApplication | .Command => entry.style.width.is_none()
+        .Text | .FrontApplication | .Media | .Command => entry.style.width.is_none()
         _ => false
     }
 }

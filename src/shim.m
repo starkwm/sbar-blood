@@ -112,6 +112,13 @@ static NSAttributedString *label(NSDictionary *content, NSColor *tint, BOOL plai
         BOOL bold = [span[@"bold"] boolValue];
         NSColor *own = plain ? tint : color(span[@"tint"], tint);
         double points = [span[@"symbol_size"] doubleValue] ?: size;
+        double gap = [span[@"gap"] doubleValue];
+        if (gap > 0) {
+            NSTextAttachment *space = [NSTextAttachment new];
+            space.image = [NSImage imageWithSize:NSMakeSize(gap, 1) flipped:NO
+                drawingHandler:^BOOL(NSRect bounds) { return YES; }];
+            [joined appendAttributedString:[NSAttributedString attributedStringWithAttachment:space]];
+        }
         if (![span[@"symbol"] length]) {
             NSFont *used = bold ? font(content[@"font_family"], size, @"bold") : face;
             [joined appendAttributedString:styled(span[@"text"], used, own)];
@@ -745,6 +752,21 @@ int64_t sbar_format_date(const uint8_t *bytes, size_t length, uint8_t *out, size
             ? [NSDate dateWithTimeIntervalSince1970:at.doubleValue / 1000] : NSDate.date;
         NSString *text = [formatter stringFromDate:date];
         return emit([text dataUsingEncoding:NSUTF8StringEncoding], out, capacity);
+    }
+}
+
+int64_t sbar_format_bytes(uint64_t count, int32_t memory, uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSString *text = [NSByteCountFormatter stringFromByteCount:(long long)MIN(count, INT64_MAX)
+            countStyle:memory ? NSByteCountFormatterCountStyleMemory : NSByteCountFormatterCountStyleFile];
+        return emit([text dataUsingEncoding:NSUTF8StringEncoding], out, capacity);
+    }
+}
+
+int64_t sbar_expand_path(const uint8_t *bytes, size_t length, uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSString *path = string(bytes, length).stringByExpandingTildeInPath;
+        return emit([path dataUsingEncoding:NSUTF8StringEncoding], out, capacity);
     }
 }
 

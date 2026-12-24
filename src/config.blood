@@ -16,7 +16,7 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Spaces }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Spaces }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -109,6 +109,54 @@ pub struct CpuSettings {
     pub show_symbol: bool = true
 }
 
+@derive(Eq, Show)
+pub struct MemorySettings {
+    pub available: Option<Symbol> = .None
+    pub unavailable: Option<Symbol> = .None
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct DiskSettings {
+    /// Any path on the volume, without a leading `~`.
+    pub path: str
+    pub available: Option<Symbol> = .None
+    pub unavailable: Appearance = Appearance {}
+    pub normal_tint: Option<str> = .None
+    pub warning_tint: Option<str> = .None
+    pub critical_tint: Option<str> = .None
+    /// Percentages of free space.
+    pub warning_threshold: i64 = 20
+    pub critical_threshold: i64 = 10
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct ThroughputSettings {
+    /// The interfaces to add up, or none for all of them.
+    pub interfaces: Vec<str> = []
+    pub bits: bool = false
+    pub download: Option<Symbol> = .None
+    pub upload: Option<Symbol> = .None
+    pub unavailable: Option<Symbol> = .None
+    pub smoothing_samples: u64 = 1
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct MediaSettings {
+    /// Ignores the other player.
+    pub player: Option<Player> = .None
+    pub playing: Option<Symbol> = .None
+    pub paused: Option<Symbol> = .None
+    pub stopped: Option<Symbol> = .None
+    pub unavailable: Option<Symbol> = .None
+    pub hide_when_paused: bool = false
+    pub hide_when_stopped: bool = false
+    pub hide_when_not_playing: bool = false
+    pub show_symbol: bool = true
+}
+
 /// What a Space is called instead of its number.
 @derive(Eq, Show)
 pub enum SpaceName { Number, Text(str), Symbol(Symbol) }
@@ -136,6 +184,10 @@ pub enum Settings {
     Volume(VolumeSettings)
     Network(NetworkSettings)
     Cpu(CpuSettings)
+    Memory(MemorySettings)
+    Disk(DiskSettings)
+    Throughput(ThroughputSettings)
+    Media(MediaSettings)
     Spaces(SpacesSettings)
 }
 
@@ -407,12 +459,16 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "volume" => ItemType.Volume
         "network" => ItemType.Network
         "cpu" => ItemType.Cpu
+        "memory" => ItemType.Memory
+        "disk" => ItemType.Disk
+        "throughput" => ItemType.Throughput
+        "media" => ItemType.Media
         "spaces" => ItemType.Spaces
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
         "secondaryAction", "plugin",
-        "frontApplication", "yabai", "aerospace", "media", "throughput", "disk", "memory",
+        "frontApplication", "yabai", "aerospace",
         "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
         "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn",
     ] {
@@ -427,7 +483,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         }
         text = .Some(Template.parse(source, kind, "$path.text")?)
     }
-    for key in ["command", "battery", "volume", "network", "cpu", "spaces"] {
+    for key in ["command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "spaces"] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
     if kind != .Group {
@@ -582,13 +638,17 @@ priv fn Looks.levels(looks: Looks, key: str, count: u64, reason: str) -> Vec<Sym
 }
 
 /// Reads the block named after the item's type. Only commands need one.
-priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) -> Settings fails { ConfigError } {
+priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) -> Settings needs { Bar } fails { ConfigError } {
     let (key, removed): (str, Vec<str>) = match kind {
         .Command => ("command", ["showValue"])
         .Battery => ("battery", ["showPercentage"])
         .Volume => ("volume", ["showPercentage"])
         .Network => ("network", ["showLabel", "labels"])
         .Cpu => ("cpu", ["showLabel", "showPercentage"])
+        .Memory => ("memory", ["format", "showLabel", "showValue"])
+        .Disk => ("disk", ["format", "showLabel", "showValue"])
+        .Throughput => ("throughput", ["showDownload", "showUpload", "showValue", "showUnits"])
+        .Media => ("media", ["separator", "showTitle", "showArtist"])
         .Spaces => ("spaces", ["format", "labels", "showValue"])
         _ => return .None
     }
@@ -606,6 +666,10 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Volume => .Volume(decode_volume(value, path)?)
         .Network => .Network(decode_network(value, path)?)
         .Cpu => .Cpu(decode_cpu(value, path)?)
+        .Memory => .Memory(decode_memory(value, path)?)
+        .Disk => .Disk(decode_disk(value, path)?)
+        .Throughput => .Throughput(decode_throughput(value, path)?)
+        .Media => .Media(decode_media(value, path)?)
         .Spaces => .Spaces(decode_spaces(value, path)?)
         _ => .Command(decode_command(value, path)?)
     }
@@ -687,6 +751,80 @@ priv fn decode_cpu(value: std.json.Value, path: str) -> CpuSettings fails { Conf
         warning_threshold: warning
         high_threshold: high
         smoothing_samples: (whole(value, path, "smoothingSamples", 1, 30)? ?? 1).to_u64()
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_memory(value: std.json.Value, path: str) -> MemorySettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    MemorySettings {
+        available: looks.symbol("available")?
+        unavailable: looks.symbol("unavailable")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_disk(value: std.json.Value, path: str) -> DiskSettings needs { Bar } fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let volume = Bar.expand_path(string(value, path, "path")? ?? "~")
+    if !volume.starts_with("/") { fail invalid("$path.path", "Provide an absolute path or a path starting with ~.") }
+    let warning = whole(value, path, "warningThreshold", 0, 100)? ?? 20
+    let critical = whole(value, path, "criticalThreshold", 0, 100)? ?? 10
+    if critical >= warning {
+        fail invalid(path, "Free-space thresholds must be between 0 and 100, with criticalThreshold below warningThreshold.")
+    }
+    DiskSettings {
+        path: volume
+        available: looks.symbol("available")?
+        unavailable: looks.appearance("unavailable")?
+        normal_tint: looks.tint("normal")?
+        warning_tint: looks.tint("warning")?
+        critical_tint: looks.tint("critical")?
+        warning_threshold: warning
+        critical_threshold: critical
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_throughput(value: std.json.Value, path: str) -> ThroughputSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let interfaces: Vec<str> = []
+    if child(value, "interfaces") is .Some(list) {
+        let reason = "Provide unique, nonblank interface names or omit interfaces for all non-loopback interfaces."
+        let .List { items } = list else { fail invalid("$path.interfaces", "Expected an array.") }
+        if items.len() == 0 { fail invalid("$path.interfaces", reason) }
+        for i in 0..items.len() {
+            let .Some(name) = items[i].as_str() else { fail invalid("$path.interfaces[$i]", "Expected a string.") }
+            if name.is_empty() || name.trim() != name || interfaces.contains(name) { fail invalid("$path.interfaces", reason) }
+            interfaces.push(name)
+        }
+    }
+    ThroughputSettings {
+        interfaces
+        bits: choice(value, path, "unit", ["bytes", "bits"])? == .Some("bits")
+        download: looks.symbol("download")?
+        upload: looks.symbol("upload")?
+        unavailable: looks.symbol("unavailable")?
+        smoothing_samples: (whole(value, path, "smoothingSamples", 1, 30)? ?? 1).to_u64()
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_media(value: std.json.Value, path: str) -> MediaSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    MediaSettings {
+        player: match choice(value, path, "source", ["automatic", "music", "spotify"])? ?? "automatic" {
+            "music" => .Some(Player.Music)
+            "spotify" => .Some(Player.Spotify)
+            _ => .None
+        }
+        playing: looks.symbol("playing")?
+        paused: looks.symbol("paused")?
+        stopped: looks.symbol("stopped")?
+        unavailable: looks.symbol("unavailable")?
+        hide_when_paused: boolean(value, path, "hideWhenPaused")? ?? false
+        hide_when_stopped: boolean(value, path, "hideWhenStopped")? ?? false
+        hide_when_not_playing: boolean(value, path, "hideWhenNotPlaying")? ?? false
         show_symbol: boolean(value, path, "showSymbol")? ?? true
     }
 }

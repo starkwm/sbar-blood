@@ -55,7 +55,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
     provide { fake.Bar } {
         let suffix = "is not supported by sbar-blood yet."
         assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"memory\"}") == "items.left[0].type: The item type 'memory' $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"weather\"}") == "items.left[0].type: The item type 'weather' $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"plugin\":{}}") == "items.left[0].plugin: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
@@ -154,5 +154,29 @@ test "decode checks Spaces settings" {
         assert spaces_error("\"names\":[{\"symbol\":\" \"}]").ends_with("must not be blank.")
         assert spaces_error("\"tints\":{\"active\":\"red\"}").starts_with("items.left[0].spaces.tints.active:")
         assert spaces_error("\"showValue\":true").contains("was removed")
+    }
+}
+
+priv fn settings_error(kind: str, settings: str) -> str needs { Bar } {
+    item_error("{\"id\":\"a\",\"type\":\"$kind\",\"$kind\":{$settings}}")
+}
+
+test "decode checks memory, disk, throughput and media settings" {
+    provide { fake.Bar } {
+        assert settings_error("memory", "\"format\":\"used\"").contains("was removed")
+        let path_error = "items.left[0].disk.path: Provide an absolute path or a path starting with ~."
+        assert settings_error("disk", "\"path\":\"~\"") == "ok"
+        assert settings_error("disk", "\"path\":\"data\"") == path_error
+        assert settings_error("disk", "\"path\":\" \"") == path_error
+        assert settings_error("disk", "\"criticalThreshold\":20").contains("below warningThreshold")
+        for names in ["", "\"en0\",\"en0\"", "\" en0\"", "\"\""] {
+            assert settings_error("throughput", "\"interfaces\":[$names]").contains("unique, nonblank interface names")
+        }
+        assert settings_error("throughput", "\"interfaces\":[1]") == "items.left[0].throughput.interfaces[0]: Expected a string."
+        assert settings_error("throughput", "\"unit\":\"octets\"") == "items.left[0].throughput.unit: Unexpected value 'octets'."
+        assert settings_error("throughput", "\"smoothingSamples\":31").contains("between 1 and 30")
+        assert settings_error("throughput", "\"showUnits\":true").contains("was removed")
+        assert settings_error("media", "\"source\":\"radio\"") == "items.left[0].media.source: Unexpected value 'radio'."
+        assert settings_error("media", "\"separator\":\"-\"").contains("was removed")
     }
 }

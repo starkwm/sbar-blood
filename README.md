@@ -33,9 +33,11 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `spaces` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `spaces` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
 - **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
+- **Throughput:** chosen interfaces, bytes or bits, smoothing, and `{{#transfers}}` lists
+- **Media:** Music and Spotify, from their playback notifications. As in sbar, a track that is already playing appears at its next change.
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
@@ -50,7 +52,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `query --diagnostics` has no event history, and does not report a click command's exit status.
 - Click commands have no time limit.
 - `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
-- A `cpu` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying at `CPU —`.
+- A `cpu` or `throughput` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A `spacer` inside a `group` keeps its minimum width.
 
 ## Development
@@ -61,7 +63,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` reads the battery, volume, network and CPU, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` reads everything else the items show, such as the battery, network, memory and playback, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 ## License
 

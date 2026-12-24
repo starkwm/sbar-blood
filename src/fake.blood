@@ -75,6 +75,8 @@ pub layer Bar: sbar.Bar, Control {
         state.with_mutex { mut s => s.date.clone() }
     }
     fn is_time_zone(name: str) -> bool { name == "Europe/London" }
+    fn format_bytes(count: u64, memory: bool) -> str { "$count ${if memory { "MEM" } else { "B" }}" }
+    fn expand_path(path: str) -> str { if path == "~" { "/Users/me" } else { path.clone() } }
     fn open_url(url: str) -> bool {
         state.with_mutex { mut s => s.opened.push(url.clone()) }
         true
@@ -144,6 +146,12 @@ pub service SensorControl {
     /// Adds to the CPU counters.
     fn spend_cpu(busy: u32, idle: u32)
     fn fail_cpu()
+    fn set_memory(memory: Option<sbar.Memory>)
+    fn set_interfaces(interfaces: Vec<sbar.InterfaceBytes>)
+    /// The paths being checked, which stay so until `finish_disk`.
+    fn checking() -> Vec<str>
+    fn finish_disk(path: str, volume: Option<sbar.DiskVolume>)
+    fn announce(heard: sbar.Announcement)
     fn watched() -> sbar.Watched
 }
 
@@ -153,6 +161,11 @@ priv struct SensorState {
     network: Option<sbar.Connection> = .None
     // Close enough to the end that tests cross it.
     cpu: Option<sbar.CpuTicks> = .Some(sbar.CpuTicks { busy: 4_294_967_290, idle: 0 })
+    memory: Option<sbar.Memory> = .Some(sbar.Memory { used: 1, total: 4 })
+    interfaces: Vec<sbar.InterfaceBytes> = []
+    checking: Vec<str> = []
+    reports: Vec<sbar.DiskReport> = []
+    heard: Vec<sbar.Announcement> = []
     watched: sbar.Watched = sbar.Watched {}
 }
 
@@ -166,6 +179,23 @@ pub layer Sensors: sbar.Sensors, SensorControl {
     fn volume() -> sbar.Volume { state.with_mutex { mut s => s.volume } }
     fn network() -> Option<sbar.Connection> { state.with_mutex { mut s => s.network } }
     fn cpu() -> Option<sbar.CpuTicks> { state.with_mutex { mut s => s.cpu } }
+    fn memory() -> Option<sbar.Memory> { state.with_mutex { mut s => s.memory } }
+    fn interfaces() -> Option<Vec<sbar.InterfaceBytes>> { state.with_mutex { mut s => .Some(s.interfaces.clone()) } }
+    fn check_disk(path: str) {
+        state.with_mutex { mut s => if !s.checking.contains(path) { s.checking.push(path.clone()) } }
+    }
+    fn next_disk() -> Option<sbar.DiskReport> {
+        state.with_mutex { mut s =>
+            if s.reports.is_empty() { return .None }
+            (try s.reports.remove(0)).ok()
+        }
+    }
+    fn next_playback() -> Option<sbar.Announcement> {
+        state.with_mutex { mut s =>
+            if s.heard.is_empty() { return .None }
+            (try s.heard.remove(0)).ok()
+        }
+    }
     fn close() { state.with_mutex { mut s => s.watched = sbar.Watched {} } }
 
     fn set_battery(battery: Option<sbar.Battery>) { state.with_mutex { mut s => s.battery = battery } }
@@ -178,5 +208,15 @@ pub layer Sensors: sbar.Sensors, SensorControl {
         }
     }
     fn fail_cpu() { state.with_mutex { mut s => s.cpu = .None } }
+    fn set_memory(memory: Option<sbar.Memory>) { state.with_mutex { mut s => s.memory = memory } }
+    fn set_interfaces(interfaces: Vec<sbar.InterfaceBytes>) { state.with_mutex { mut s => s.interfaces = interfaces.clone() } }
+    fn checking() -> Vec<str> { state.with_mutex { mut s => s.checking.clone() } }
+    fn finish_disk(path: str, volume: Option<sbar.DiskVolume>) {
+        state.with_mutex { mut s =>
+            s.checking.retain { other => other != path }
+            s.reports.push(sbar.DiskReport { path: path.clone(), volume: volume.clone() })
+        }
+    }
+    fn announce(heard: sbar.Announcement) { state.with_mutex { mut s => s.heard.push(heard.clone()) } }
     fn watched() -> sbar.Watched { state.with_mutex { mut s => s.watched } }
 }

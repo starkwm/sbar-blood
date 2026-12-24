@@ -1,0 +1,56 @@
+namespace sbar
+
+/// What is known after each of these: a player, its state, then a title and artist where "-" is absent.
+priv fn after(heard: Vec<(Player, str, str, str)>) -> Vec<Playback> {
+    let players: Vec<Playback> = []
+    for (player, state, title, artist) in heard {
+        record_playback(mut players, Announcement {
+            player
+            state: .Some(state.clone())
+            title: if title == "-" { .None } else { .Some(title.clone()) }
+            artist: if artist == "-" { .None } else { .Some(artist.clone()) }
+        })
+    }
+    players
+}
+
+test "the playing player wins, then the one heard from last, unless one is chosen" {
+    provide { fake.Bar } {
+        let players = after([(.Music, "Playing", "Song", "Band"), (.Spotify, "Paused", "Other", "-")])
+        assert look("media", "", .Media(players.clone()))?.text == "Song — Band"
+        assert look("media", ",\"media\":{\"source\":\"spotify\"}", .Media(players))?.text == "Other"
+        let both = after([(.Music, "Playing", "Song", "Band"), (.Spotify, "Playing", "Other", "-")])
+        assert look("media", "", .Media(both))?.label == "Spotify, Playing, Other"
+        assert look("media", ",\"media\":{\"source\":\"spotify\"}", .Media(after([(.Music, "Playing", "Song", "-")])))?.text == "Waiting for playback"
+    }
+}
+
+test "a pause keeps the track it leaves out, and a new title does not keep the old artist" {
+    assert after([(.Music, " playing ", " Song ", "Band"), (.Music, "Paused", "-", "-")])
+        == [Playback { player: .Music, status: .Paused, title: "Song", artist: "Band" }]
+    assert after([(.Music, "Playing", "Song", "Band"), (.Music, "Playing", "Song", "-")])[0].artist == "Band"
+    assert after([(.Music, "Playing", "Song", "Band"), (.Music, "Playing", "New", "-")])[0].artist == ""
+    assert after([(.Music, "Playing", "Song", "Band"), (.Music, "Playing", "-", "-")])[0].title == ""
+    assert after([(.Music, "Playing", "Song", "Band"), (.Music, "Stopped", "Song", "Band")])
+        == [Playback { player: .Music, status: .Stopped }]
+}
+
+test "each state has its wording, symbol and visibility" {
+    provide { fake.Bar } {
+        let hiding = ",\"media\":{\"hideWhenPaused\":true,\"symbols\":{\"paused\":\"p\"}}"
+        let paused = look("media", hiding, .Media(after([(.Music, "Paused", "-", "-")])))?
+        assert paused.text == "Paused"
+        assert name_of(paused) == "p"
+        assert paused.hidden
+        let stopped = look("media", hiding, .Media(after([(.Music, "Stopped", "-", "-")])))?
+        assert stopped.text == "Stopped"
+        assert name_of(stopped) == "stop.fill"
+        assert !stopped.hidden
+        assert look("media", "", .Media(after([(.Music, "Rewinding", "-", "-")])))?.text == "Playback unavailable"
+        let only_playing = ",\"media\":{\"hideWhenNotPlaying\":true}"
+        assert look("media", only_playing, .Media([]))?.hidden
+        assert !look("media", only_playing, .Media(after([(.Music, "Playing", "-", "-")])))?.hidden
+        let text = ",\"text\":\"{{#source=Spotify}}{{#playing}}{{artist}}: {{title}}{{/playing}}{{/source}}\""
+        assert look("media", text, .Media(after([(.Spotify, "Playing", "Song", "Band")])))?.text == "Band: Song"
+    }
+}

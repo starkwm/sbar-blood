@@ -1,4 +1,4 @@
-/// How battery, volume, network and CPU readings look, with sbar's default symbols and wording.
+/// How battery, volume, network and CPU items look, with sbar's default symbols and wording.
 namespace sbar
 
 /// The item's own symbol, else the one configured for its state, else `standard`.

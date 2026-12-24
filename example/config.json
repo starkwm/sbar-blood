@@ -29,7 +29,13 @@
         "type": "group",
         "itemSpacing": 0,
         "children": [
-          { "id": "cpu", "type": "cpu", "cpu": { "smoothingSamples": 3 } },
+          {
+            "id": "cpu",
+            "type": "cpu",
+            "text": "{{#available}}{{percentage}}%{{/available}}{{^available}}—{{/available}}",
+            "cpu": { "smoothingSamples": 3 }
+          },
+          { "id": "memory", "type": "memory", "text": "{{#available}}{{percentage}}%{{/available}}{{^available}}—{{/available}}" },
           { "id": "network", "type": "network", "text": "" },
           { "id": "volume", "type": "volume", "text": "" },
           { "id": "battery", "type": "battery" }
@@ -50,8 +56,18 @@
     ],
     "right": [
       {
+        "id": "media",
+        "type": "media",
+        "priority": 1,
+        "style": { "tint": "#A6E3A1" },
+        "media": { "hideWhenNotPlaying": true }
+      },
+      { "id": "throughput", "type": "throughput", "throughput": { "smoothingSamples": 3 } },
+      { "id": "disk", "type": "disk", "disk": { "tints": { "warning": "#F9E2AF", "critical": "#F38BA8" } } },
+      {
         "id": "links",
         "type": "popup",
+        "priority": 1,
         "text": "Links",
         "symbol": "link",
         "popup": "Open in the browser",
@@ -73,6 +89,7 @@
       {
         "id": "times",
         "type": "group",
+        "priority": 1,
         "itemSpacing": 6,
         "style": { "background": "#313244" },
         "children": [
