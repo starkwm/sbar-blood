@@ -70,7 +70,10 @@ pub layer Bar: sbar.Bar, Control {
         }
     }
     fn close_popups(depth: u64) { state.with_mutex { mut s => s.popups.retain { popup => popup.depth <= depth } } }
-    fn format_date(_format: sbar.DateFormat) -> str { state.with_mutex { mut s => s.date.clone() } }
+    fn format_date(format: sbar.DateFormat) -> str {
+        if format.at_ms is .Some(at) { return "at $at" }
+        state.with_mutex { mut s => s.date.clone() }
+    }
     fn is_time_zone(name: str) -> bool { name == "Europe/London" }
     fn open_url(url: str) -> bool {
         state.with_mutex { mut s => s.opened.push(url.clone()) }

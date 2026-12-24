@@ -1,0 +1,50 @@
+namespace sbar
+
+priv fn rendered(source: str, status: str, error: str) -> str fails { ConfigError } {
+    let template = Template.parse(source, .Command, "text")?
+    let out = template.render([Field { name: "status", value: status.clone() }, Field { name: "error", value: error.clone() }])
+    out.text.clone()
+}
+
+priv fn parse_error(source: str) -> str {
+    match (try Template.parse(source, .Command, "text")) {
+        .Ok(_) => "ok"
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "values and sections fill in, with missing ones empty" {
+    assert rendered("a {{ status }} b {{value}}c", "success", "")? == "a success b c"
+    assert rendered("{{#error}}[{{error}}]{{/error}}{{^error}}fine{{/error}}!", "", "bad")? == "[bad]!"
+    assert rendered("{{#error}}[{{error}}]{{/error}}{{^error}}fine{{/error}}!", "", "")? == "fine!"
+    assert rendered("{{#error}}x{{/error}}", "", "false")? == ""
+    assert rendered("{{#error}}x{{/error}}", "", "0")? == "x"
+    // A value is not parsed again.
+    assert rendered("{{error}}", "", "{{status}}")? == "{{status}}"
+}
+
+test "equality sections nest, even on the same field" {
+    let source = "{{#status=success}}ok{{/status}}{{^ status = success }}{{#status=failure}}no{{/status}}?{{/status}}"
+    assert rendered(source, "success", "")? == "ok"
+    assert rendered(source, "failure", "")? == "no?"
+    assert rendered(source, "running", "")? == "?"
+}
+
+test "a malformed template names its problem" {
+    assert parse_error("{{nope}}") == "text: Unknown text template value 'nope'."
+    assert parse_error("{{value") == "text: Unclosed text template tag."
+    assert parse_error("{{#value}}x") == "text: Unclosed text section 'value'."
+    assert parse_error("{{#value}}{{#id}}{{/value}}{{/id}}") == "text: Unexpected closing tag '/value'."
+    assert parse_error("{{/value}}") == "text: Unexpected closing tag '/value'."
+    assert parse_error("{{#symbol}}x{{/symbol}}") == "text: Use {{symbol}} as a value, not a section."
+    assert parse_error("{{#value=}}x{{/value}}") == "text: An equality condition needs a value."
+    assert parse_error("{{#status=sucess}}x{{/status}}")
+        == "text: Unknown value 'sucess' for 'status'. Expected one of: failure, running, success."
+}
+
+test "sections nest eight levels deep" {
+    let nested = "x"
+    for _ in 0..8 { nested = "{{#id}}$nested{{/id}}" }
+    assert parse_error(nested) == "ok"
+    assert parse_error("{{#id}}$nested{{/id}}") == "text: Text sections may nest at most eight levels."
+}

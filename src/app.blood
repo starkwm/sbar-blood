@@ -6,7 +6,12 @@ pub struct App {
     config: Configuration
     config_error: Option<str> = .None
     action_error: Option<str> = .None
-    values: Values = Values {}
+    front_application: str
+    /// What each item shows, by position.
+    looks: Vec<Look> = []
+    commands: Vec<CommandRun> = []
+    snapshots: Vec<Snapshot> = []
+    last_job: u32 = 0
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
     popup_display: u32 = 0
@@ -14,16 +19,39 @@ pub struct App {
     generation: u32 = 0
 }
 
-pub fn App.new(path: str, front_application: str) -> App needs { Bar, std.sys.Fs } fails { ConfigError } {
+/// An active command item. Times are readings of `Clock.now`.
+@derive(Eq)
+pub struct CommandRun {
+    pub id: str
+    pub state: CommandState = CommandState {}
+    /// The job running it, or 0.
+    pub job: u32 = 0
+    /// When to run it next.
+    pub due: Option<u64> = .None
+}
+
+/// The value an active item with an `interval` or `manual` refresh shows until its next one.
+@derive(Eq)
+pub struct Snapshot {
+    pub id: str
+    pub at_ms: i64
+    pub front_application: str
+    pub due: Option<u64>
+}
+
+/// How long a triggered command waits for further triggers.
+priv const TRIGGER_DELAY_NS: u64 = 50_000_000
+
+pub fn App.new(path: str, front_application: str) -> App needs { Bar, Shell, std.sys.Clock, std.sys.Fs } fails { ConfigError } {
     let config = Configuration.decode(std.bytes.of_str(DEFAULT_CONFIG))?
-    let app = App { path: path.clone(), config, values: Values { front_application: front_application.clone() } }
+    let app = App { path: path.clone(), config, front_application: front_application.clone() }
     app.reload()
     app
 }
 
 /// Reads the configuration again. An invalid one leaves the current bar as it is; a missing one
 /// selects the default.
-pub fn App.reload(mut app: App) needs { Bar, std.sys.Fs } {
+pub fn App.reload(mut app: App) needs { Bar, Shell, std.sys.Clock, std.sys.Fs } {
     let loaded = try load_config(app.path, true)
     match move loaded {
         .Ok(config) => {
@@ -31,9 +59,11 @@ pub fn App.reload(mut app: App) needs { Bar, std.sys.Fs } {
             // Other files changing beside the configuration also lead here, and must not close popovers.
             if app.generation > 0 && config.source == app.config.source { return }
             app.generation = (app.generation + 1) % 1_000_000
+            let previous = app.config.clone()
             app.config = move config
             app.close_popups(0)
-            app.values.dates = format_dates(app.config)
+            app.start_items(previous)
+            app.looks = app.current_looks()
             app.render()
         }
         .Err(e) => { app.config_error = .Some(e.message.clone()) }
@@ -64,7 +94,7 @@ pub fn App.render(mut app: App) needs { Bar } {
         }
         position += 1
         if !shown { continue }
-        let panel = layout_panel(app.config, screen, app.values, app.generation)
+        let panel = layout_panel(app.config, screen, app.looks, app.generation)
         Bar.render(panel)
         kept.push(screen.id)
         if screen.id == app.popup_display { anchors = move panel.items }
@@ -89,7 +119,7 @@ priv fn App.render_popups(mut app: App, anchors: Vec<Node>) needs { Bar } {
             return
         }
         depth += 1
-        let popup = layout_popup(app.config, index, app.values)
+        let popup = layout_popup(app.config, index, app.looks)
         popup.display = app.popup_display
         popup.depth = depth
         popup.generation = app.generation
@@ -106,18 +136,247 @@ pub fn App.close_popups(mut app: App, depth: u64) needs { Bar } {
     Bar.close_popups(depth)
 }
 
-/// Redraws if a clock now reads differently.
-pub fn App.tick(mut app: App) needs { Bar } {
-    let dates = format_dates(app.config)
-    if dates == app.values.dates { return }
-    app.values.dates = move dates
+/// Redraws if any item now looks different.
+pub fn App.update(mut app: App) needs { Bar } {
+    let looks = app.current_looks()
+    if looks == app.looks { return }
+    app.looks = move looks
     app.render()
 }
 
+priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar } {
+    let looks: Vec<Look> = []
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index]
+        if !item.enabled {
+            looks.push(Look {})
+            continue
+        }
+        let state = CommandState {}
+        for run in app.commands {
+            if run.id == item.id { state = run.state.clone() }
+        }
+        looks.push(present(item, app.value_of(item), state))
+    }
+    looks
+}
+
+/// The value of an item that is not a command.
+priv fn App.value_of(app: App, item: Item) -> str needs { Bar } {
+    let at_ms: Option<i64> = .None
+    let front = app.front_application.clone()
+    for snapshot in app.snapshots {
+        if snapshot.id != item.id { continue }
+        at_ms = .Some(snapshot.at_ms)
+        // One taken before any application was known holds nothing yet.
+        if !snapshot.front_application.is_empty() { front = snapshot.front_application.clone() }
+    }
+    match item.kind {
+        .Datetime => Bar.format_date(DateFormat {
+            format: item.format.clone()
+            date_style: item.date_style.clone()
+            time_style: item.time_style.clone()
+            time_zone: item.time_zone.clone()
+            at_ms
+        })
+        .FrontApplication => front
+        .Popup => item.id.clone()
+        _ => ""
+    }
+}
+
 pub fn App.set_front_application(mut app: App, name: str) needs { Bar } {
-    if app.values.front_application == name { return }
-    app.values.front_application = name.clone()
-    app.render()
+    app.front_application = name.clone()
+    for snapshot in mut app.snapshots {
+        if snapshot.front_application.is_empty() { snapshot.front_application = name.clone() }
+    }
+    app.update()
+}
+
+/// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
+priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, std.sys.Clock } {
+    let commands: Vec<CommandRun> = []
+    let snapshots: Vec<Snapshot> = []
+    let starting: Vec<u64> = []
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index].clone()
+        if !app.config.is_active(index) { continue }
+        let unchanged = false
+        for old in previous.items {
+            if old.id == item.id && old.kind == item.kind && old.refresh == item.refresh { unchanged = same_script(old, item) }
+        }
+
+        if item.kind == .Command {
+            let kept: Option<CommandRun> = .None
+            for run in app.commands {
+                if unchanged && run.id == item.id { kept = .Some(run.clone()) }
+            }
+            if kept is .Some(run) {
+                commands.push(run.clone())
+            } else {
+                starting.push(commands.len())
+                commands.push(CommandRun { id: item.id.clone() })
+            }
+            continue
+        }
+        if !holds_value(item) { continue }
+        let kept: Option<Snapshot> = .None
+        for snapshot in app.snapshots {
+            if unchanged && snapshot.id == item.id { kept = .Some(snapshot.clone()) }
+        }
+        snapshots.push(if kept is .Some(snapshot) { snapshot.clone() } else { app.capture(item) })
+    }
+
+    for run in app.commands {
+        let kept = false
+        for other in commands {
+            if other.job == run.job { kept = true }
+        }
+        if run.job != 0 && !kept { Shell.cancel(run.job) }
+    }
+    app.commands = move commands
+    app.snapshots = move snapshots
+    for at in starting { app.start_command(at) }
+}
+
+priv fn same_script(a: Item, b: Item) -> bool {
+    let .Some(first) = a.command else { return b.command.is_none() }
+    let .Some(second) = b.command else { return false }
+    first.runs_like(second)
+}
+
+/// Whether the item keeps its value between refreshes. In `event` mode it follows every change,
+/// as it does without a refresh policy.
+priv fn holds_value(item: Item) -> bool {
+    if item.kind != .Datetime && item.kind != .FrontApplication { return false }
+    if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
+}
+
+priv fn App.capture(app: App, item: Item) -> Snapshot needs { std.sys.Clock } {
+    Snapshot {
+        id: item.id.clone()
+        at_ms: std.sys.Clock.wall().ns / 1_000_000
+        front_application: app.front_application.clone()
+        due: next_refresh(item)
+    }
+}
+
+/// When an item refreshed now is due again.
+priv fn next_refresh(item: Item) -> Option<u64> needs { std.sys.Clock } {
+    let .Some(refresh) = item.refresh else { return .None }
+    if refresh.mode == .Interval { .Some(std.sys.Clock.now() + refresh.interval_ns) } else { .None }
+}
+
+priv fn App.item_named(app: App, id: str) -> Option<Item> {
+    for item in app.config.items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+/// Runs the command at `at` in `commands`, replacing any run still going.
+priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } {
+    if app.commands[at].job != 0 { Shell.cancel(app.commands[at].job) }
+    let id = app.commands[at].id.clone()
+    let .Some(item) = app.item_named(id) else { return }
+    let .Some(command) = item.command else { return }
+    app.last_job = if app.last_job == std.u32.MAX { 1 } else { app.last_job + 1 }
+    app.commands[at].due = .None
+    app.commands[at].state.status = .Running
+    app.commands[at].state.error = ""
+    let error = Shell.run(app.last_job, command.script, command.merge_stderr, command.timeout_ms)
+    if error == 0 {
+        app.commands[at].job = app.last_job
+    } else {
+        app.commands[at].job = 0
+        app.commands[at].state.status = .Failure
+        app.commands[at].state.error = "Could not launch command ($error)."
+        app.commands[at].due = next_refresh(item)
+    }
+}
+
+/// Shows the result of a command, and schedules its next run.
+pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock } {
+    for at in 0..app.commands.len() {
+        if app.commands[at].job != finished.job { continue }
+        app.commands[at].job = 0
+        let id = app.commands[at].id.clone()
+        let .Some(item) = app.item_named(id) else { return }
+        let .Some(command) = item.command else { return }
+        app.commands[at].state.finish(command, finished.outcome)
+        app.commands[at].due = next_refresh(item)
+        app.update()
+        return
+    }
+}
+
+/// How long until `run_due` has something to do.
+pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
+    let next: Option<u64> = .None
+    for run in app.commands { next = earliest(next, run.due) }
+    for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
+    let .Some(due) = next else { return .None }
+    let now = std.sys.Clock.now()
+    .Some(if due > now { due - now } else { 0 })
+}
+
+priv fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let .Some(first) = a else { return b }
+    let .Some(second) = b else { return a }
+    .Some(if first < second { first } else { second })
+}
+
+/// Refreshes every item whose time has come.
+pub fn App.run_due(mut app: App) needs { Bar, Shell, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for at in 0..app.commands.len() {
+        if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
+    }
+    for at in 0..app.snapshots.len() {
+        if app.snapshots[at].due is .Some(due) && due <= now { app.recapture(at) }
+    }
+    app.update()
+}
+
+priv fn App.recapture(mut app: App, at: u64) needs { std.sys.Clock } {
+    let id = app.snapshots[at].id.clone()
+    if app.item_named(id) is .Some(item) { app.snapshots[at] = app.capture(item) }
+}
+
+/// Refreshes the items with this id or `refresh.event`.
+pub fn App.trigger(mut app: App, event: str) needs { Bar, Shell, std.sys.Clock } {
+    for at in 0..app.commands.len() {
+        if !app.answers(app.commands[at].id.clone(), event) { continue }
+        if app.commands[at].job != 0 { Shell.cancel(app.commands[at].job) }
+        app.commands[at].job = 0
+        app.commands[at].due = .Some(std.sys.Clock.now() + TRIGGER_DELAY_NS)
+    }
+    for at in 0..app.snapshots.len() {
+        if app.answers(app.snapshots[at].id.clone(), event) { app.recapture(at) }
+    }
+    app.update()
+}
+
+priv fn App.answers(app: App, id: str, event: str) -> bool {
+    if id == event { return true }
+    let .Some(item) = app.item_named(id) else { return false }
+    if item.refresh is .Some(refresh) { refresh.event == .Some(event.clone()) } else { false }
+}
+
+/// Stops commands while the Mac sleeps.
+pub fn App.suspend(mut app: App) needs { Shell } {
+    for run in app.commands {
+        if run.job != 0 { Shell.cancel(run.job) }
+    }
+    app.commands.clear()
+    app.snapshots.clear()
+}
+
+/// Starts every command and snapshot afresh.
+pub fn App.resume(mut app: App) needs { Bar, Shell, std.sys.Clock } {
+    app.suspend()
+    app.start_items(app.config.clone())
+    app.update()
 }
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
@@ -137,7 +396,7 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
 }
 
 /// Answers every command except `stop`, which the caller handles.
-pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.message.ControlResponse needs { Bar, std.sys.Fs } {
+pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.message.ControlResponse needs { Bar, Shell, std.sys.Clock, std.sys.Fs } {
     match request.command {
         "reload" => {
             app.reload()
@@ -145,6 +404,11 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
                 .Some(message) => ipc.message.ControlResponse.failure(message)
                 .None => ipc.message.ControlResponse.success()
             }
+        }
+        "trigger" => {
+            if request.arguments.len() != 1 { return ipc.message.ControlResponse.failure("Expected event name.") }
+            app.trigger(request.arguments[0])
+            ipc.message.ControlResponse.success()
         }
         "query" => {
             if request.arguments.is_empty() {
@@ -179,21 +443,4 @@ priv fn optional(text: Option<str>) -> std.json.Value {
         .Some(value) => .Str { value: value.clone() }
         .None => .Null
     }
-}
-
-priv fn format_dates(config: Configuration) -> Vec<str> needs { Bar } {
-    let dates: Vec<str> = []
-    for item in config.items {
-        dates.push(if item.enabled && item.kind == .Datetime {
-            Bar.format_date(DateFormat {
-                format: item.format.clone()
-                date_style: item.date_style.clone()
-                time_style: item.time_style.clone()
-                time_zone: item.time_zone.clone()
-            })
-        } else {
-            ""
-        })
-    }
-    dates
 }

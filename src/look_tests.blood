@@ -1,0 +1,77 @@
+namespace sbar
+
+priv fn exited(output: str, code: i32 = 0) -> Outcome { .Exited { code, output: output.clone() } }
+
+/// The look of a command after it ends in each of `outcomes` in turn.
+priv fn look_after(settings: str, item: str, outcomes: Vec<Outcome>) -> Look needs { Bar } fails { ConfigError } {
+    let config = Configuration.decode(std.bytes.of_str(
+        "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"c\",\"type\":\"command\"$item,\"command\":{\"script\":\"x\"$settings}}]}}",
+    ))?
+    let .Some(command) = config.items[0].command else { fail ConfigError { message: "no command" } }
+    let state = CommandState {}
+    for outcome in outcomes { state.finish(command, outcome) }
+    present(config.items[0], "", state)
+}
+
+test "a command shows its output on one line, cut to maxLength" {
+    provide { fake.Bar } {
+        assert look_after("", "", [])?.text == "…"
+        assert look_after("", "", [exited(" a\n\tb  c\n")])?.text == "a b c"
+        assert look_after(",\"maxLength\":3", "", [exited("abc")])?.text == "abc"
+        // An emoji made of several characters counts as one and is never split.
+        assert look_after(",\"maxLength\":3", "", [exited("a👩‍🚀cd")])?.text == "a👩‍🚀…"
+        assert look_after(",\"maxLength\":1", "", [exited("abc")])?.text == "…"
+    }
+}
+
+test "onError chooses what a failure shows" {
+    provide { fake.Bar } {
+        let good = exited("good")
+        let bad = exited("oops\n", 2)
+        assert look_after("", "", [good.clone(), bad.clone()])?.text == "Exit 2: oops"
+        assert look_after("", "", [.TimedOut])?.text == "Command timed out."
+        assert look_after("", "", [.TooLong])?.text == "Command exceeded 64 KB of output."
+        let keeping = ",\"onError\":\"keepLast\""
+        assert look_after(keeping, "", [good.clone(), bad.clone()])?.text == "good"
+        assert look_after(keeping, "", [bad.clone()])?.text == "Exit 2: oops"
+        assert look_after(",\"onError\":\"hide\"", "", [good, bad])?.hidden
+    }
+}
+
+test "JSON output sets the symbol, tint and visibility" {
+    provide { fake.Bar } {
+        let json = ",\"format\":\"json\""
+        let output = exited("{\"text\":\"3\",\"symbol\":\"bolt\",\"tint\":\"#112233\",\"hidden\":true}")
+        assert look_after(json, "", [output.clone()])? == Look {
+            text: "3"
+            label: "3"
+            symbol: .Some(Symbol { name: "bolt" })
+            tint: .Some("#112233")
+            hidden: true
+        }
+        let styled = "$json,\"symbols\":{\"success\":\"star\"},\"tints\":{\"success\":\"#445566\"}"
+        let look = look_after(styled, "", [output.clone()])?
+        assert look.symbol == .Some(Symbol { name: "star" })
+        assert look.tint == .Some("#445566")
+        assert look_after(styled, ",\"symbol\":\"moon\"", [output.clone()])?.symbol == .Some(Symbol { name: "moon" })
+        assert look_after("$json,\"showSymbol\":false", "", [output])?.symbol == .None
+
+        assert look_after(json, "", [exited("3")])?.text == "Invalid command JSON"
+        assert look_after(json, "", [exited("{\"symbol\":\"bolt\"}")])?.text == "Invalid command JSON"
+        assert look_after(json, "", [exited("{\"text\":\"3\",\"tint\":\"red\"}")])?.text
+            == "command result.tint: Use #RRGGBB or #RRGGBBAA."
+    }
+}
+
+test "a template wraps the output and can drop the symbol" {
+    provide { fake.Bar } {
+        let item = ",\"symbol\":\"bolt\",\"text\":\"{{#status=success}}{{symbol}}{{id}}={{value}}{{/status}}{{error}}\""
+        let good = look_after("", item, [exited("1")])?
+        assert good.text == "c=1"
+        assert good.label == "1"
+        assert good.symbol == .Some(Symbol { name: "bolt" })
+        let bad = look_after("", item, [exited("no", 1)])?
+        assert bad.text == "Exit 1: no"
+        assert bad.symbol == .None
+    }
+}

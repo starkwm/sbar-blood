@@ -33,11 +33,13 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top or bottom, height, margins, window level, and all, main or selected displays
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command` and nested `group`
+- **Text templates:** values, conditional sections and state comparisons in an item's `text`
+- **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
 - **Clicks:** `primaryAction` with `command`, `url` or `application`
-- **Commands:** `start`, `validate`, `query`, `reload` and `stop`
+- **Commands:** `start`, `validate`, `query`, `trigger`, `reload` and `stop`
 
 ## Differences from sbar
 
@@ -45,6 +47,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `query` returns the configuration as written, without filling in defaults.
 - `query --diagnostics` has no event history, and does not report a click command's exit status.
 - Click commands have no time limit.
+- `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
 - A `spacer` inside a `group` keeps its minimum width.
 - The bar moves with desktop transitions instead of staying in its own Space.
 
@@ -56,7 +59,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. Tests use the in-memory `sbar.fake.Bar`. The run loop, application changes, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 ## License
 

@@ -1,0 +1,145 @@
+/// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
+/// section with `=value`.
+namespace sbar
+
+@derive(Eq, Show)
+pub enum Token {
+    Literal(str)
+    Value(str)
+    /// Covers the tokens after it, up to but not including `end`.
+    Section { name: str, expected: Option<str>, inverted: bool, end: u64 }
+}
+
+@derive(Eq, Show)
+pub struct Template { pub tokens: Vec<Token> }
+
+@derive(Eq, Show)
+pub struct Field { pub name: str, pub value: str }
+
+@derive(Eq, Show)
+pub struct Rendered {
+    pub text: str
+    /// Whether a `{{symbol}}` was reached.
+    pub symbol: bool
+}
+
+priv const MAX_DEPTH: u64 = 8
+
+priv fn field_names(kind: ItemType) -> Vec<str> {
+    match kind {
+        .FrontApplication => ["value", "id", "symbol", "name"]
+        .Command => ["value", "id", "symbol", "status", "error"]
+        _ => ["value", "id", "symbol"]
+    }
+}
+
+/// Parses the text of an item of type `kind`. `path` names the setting in errors.
+pub fn Template.parse(source: str, kind: ItemType, path: str) -> Template fails { ConfigError } {
+    let names = field_names(kind)
+    let tokens: Vec<Token> = []
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    while true {
+        let start = source.find_from("{{", at) ?? source.len()
+        if start > at { tokens.push(.Literal(source[at..start].clone())) }
+        if start == source.len() { break }
+        let end = source.find_from("}}", start + 2) ?? source.len()
+        if end == source.len() { fail invalid(path, "Unclosed text template tag.") }
+        let tag = source[start + 2..end].trim()
+        at = end + 2
+
+        if tag.starts_with("/") {
+            if open.is_empty() || section_name(tokens, open[open.len() - 1]) != tag[1..tag.len()] {
+                fail invalid(path, "Unexpected closing tag '$tag'.")
+            }
+            let index = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            let after = tokens.len()
+            if tokens[index] is .Section { name, expected, inverted, .. } {
+                tokens[index] = .Section { name: name.clone(), expected: expected.clone(), inverted, end: after }
+            }
+            continue
+        }
+
+        if !tag.starts_with("#") && !tag.starts_with("^") {
+            check_name(names, tag, path)?
+            tokens.push(.Value(tag))
+            continue
+        }
+        let expression = tag[1..tag.len()].clone()
+        let equals = expression.find("=") ?? expression.len()
+        let name = expression[0..equals].trim()
+        check_name(names, name, path)?
+        if name == "symbol" { fail invalid(path, "Use {{symbol}} as a value, not a section.") }
+        let expected: Option<str> = .None
+        if equals < expression.len() {
+            let value = expression[equals + 1..expression.len()].trim()
+            check_expected(name, value, path)?
+            expected = .Some(value)
+        }
+        if open.len() == MAX_DEPTH { fail invalid(path, "Text sections may nest at most eight levels.") }
+        open.push(tokens.len())
+        tokens.push(.Section { name, expected, inverted: tag.starts_with("^"), end: 0 })
+    }
+    if !open.is_empty() {
+        fail invalid(path, "Unclosed text section '${section_name(tokens, open[open.len() - 1])}'.")
+    }
+    Template { tokens }
+}
+
+priv fn section_name(tokens: Vec<Token>, index: u64) -> str {
+    if tokens[index] is .Section { name, .. } { name.clone() } else { "" }
+}
+
+priv fn check_name(names: Vec<str>, name: str, path: str) fails { ConfigError } {
+    if !names.contains(name) { fail invalid(path, "Unknown text template value '$name'.") }
+}
+
+priv fn check_expected(name: str, value: str, path: str) fails { ConfigError } {
+    if value.is_empty() { fail invalid(path, "An equality condition needs a value.") }
+    if name == "status" && value != "failure" && value != "running" && value != "success" {
+        fail invalid(path, "Unknown value '$value' for 'status'. Expected one of: failure, running, success.")
+    }
+}
+
+/// Fills in the template. A field that is missing from `fields` counts as empty.
+pub fn Template.render(template: Template, fields: Vec<Field>) -> Rendered {
+    let out = Rendered { text: "", symbol: false }
+    let at: u64 = 0
+    while at < template.tokens.len() {
+        match template.tokens[at] {
+            .Literal(text) => out.text.push(text)
+            .Value(name) => {
+                if name == "symbol" { out.symbol = true }
+                out.text.push(value_of(fields, name))
+            }
+            .Section { name, expected, inverted, end } => {
+                let value = value_of(fields, name)
+                let present = match expected {
+                    .Some(wanted) => value == wanted
+                    .None => !value.is_empty() && value != "false"
+                }
+                if present == inverted {
+                    at = end
+                    continue
+                }
+            }
+        }
+        at += 1
+    }
+    out
+}
+
+pub fn Template.has_symbol(template: Template) -> bool {
+    for token in template.tokens {
+        if token is .Value(name) && name == "symbol" { return true }
+    }
+    false
+}
+
+priv fn value_of(fields: Vec<Field>, name: str) -> str {
+    for field in fields {
+        if field.name == name { return field.value.clone() }
+    }
+    ""
+}

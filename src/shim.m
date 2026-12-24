@@ -5,7 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3 };
+enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5 };
 
 /// Matches `Packet` in bar.blood.
 typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
@@ -13,7 +13,7 @@ typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
 static CFRunLoopObserverRef observer;
-static id screenToken, outsideMonitor;
+static id screenToken, sleepToken, wakeToken, outsideMonitor;
 /// The open popovers; the one at position 0 has depth 1.
 static NSMutableArray<NSPopover *> *popovers;
 
@@ -401,6 +401,11 @@ int32_t sbar_start(void) {
         screenToken = [NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SCREENS}); }];
+        NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+        sleepToken = [workspace addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil
+                                        usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SLEEP}); }];
+        wakeToken = [workspace addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil
+                                       usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_WAKE}); }];
         return ends[0];
     }
 }
@@ -409,7 +414,9 @@ void sbar_stop(void) {
     @autoreleasepool {
         if (ends[0] < 0) return;
         [NSNotificationCenter.defaultCenter removeObserver:screenToken];
-        screenToken = nil;
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:sleepToken];
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:wakeToken];
+        screenToken = sleepToken = wakeToken = nil;
         CFRunLoopObserverInvalidate(observer);
         CFRelease(observer);
         observer = NULL;
@@ -614,7 +621,10 @@ int64_t sbar_format_date(const uint8_t *bytes, size_t length, uint8_t *out, size
         formatter.dateStyle = dateStyle(value[@"date_style"], NSDateFormatterNoStyle);
         formatter.timeStyle = dateStyle(value[@"time_style"], NSDateFormatterShortStyle);
         if ([value[@"format"] length]) formatter.dateFormat = value[@"format"];
-        NSString *text = [formatter stringFromDate:NSDate.date];
+        NSNumber *at = value[@"at_ms"];
+        NSDate *date = [at isKindOfClass:NSNumber.class]
+            ? [NSDate dateWithTimeIntervalSince1970:at.doubleValue / 1000] : NSDate.date;
+        NSString *text = [formatter stringFromDate:date];
         return emit([text dataUsingEncoding:NSUTF8StringEncoding], out, capacity);
     }
 }

@@ -94,6 +94,8 @@ pub struct DateFormat {
     pub date_style: str = ""
     pub time_style: str = ""
     pub time_zone: str = ""
+    /// Milliseconds since 1970, or `.None` for now.
+    pub at_ms: Option<i64> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -103,6 +105,9 @@ pub enum BarEvent {
     /// A click that hit no item. Popovers deeper than `depth` should close.
     Missed { depth: u64 }
     ScreensChanged
+    /// The Mac is about to sleep.
+    Sleeping
+    Woke
 }
 
 pub service Bar {
@@ -175,6 +180,8 @@ pub layer Bar.Live: Bar needs { AppKit } {
             1 => .Some(.Clicked { display: packet.display, depth, index: packet.index.to_u64(), generation: packet.generation })
             2 => .Some(.ScreensChanged)
             3 => .Some(.Missed { depth })
+            4 => .Some(.Sleeping)
+            5 => .Some(.Woke)
             _ => .None
         }
     }

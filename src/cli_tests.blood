@@ -34,3 +34,19 @@ test "expand replaces set variables and a leading tilde" {
         assert expand(r"${SBAR_UNSET_VARIABLE}/${open") == r"${SBAR_UNSET_VARIABLE}/${open"
     }
 }
+
+test "trigger sends an event and optional JSON" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert parse_arguments(["trigger", "go", "{\"a\":1}", "--socket", "/s"])? == .Send {
+            request: ipc.message.ControlRequest {
+                command: "trigger"
+                arguments: ["go"]
+                value: .Some(std.json.Value.parse_bytes(std.bytes.of_str("{\"a\":1}"))?)
+            }
+            socket: "/s"
+        }
+        assert (try parse_arguments(["trigger"])) is .Err(_)
+        assert (try parse_arguments(["trigger", "go", "{"])) is .Err(_)
+        assert (try parse_arguments(["trigger", "go", "1", "2"])) is .Err(_)
+    }
+}

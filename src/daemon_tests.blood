@@ -2,7 +2,7 @@ namespace sbar
 
 test "the daemon follows the front application, then cleans up on stop" {
     provide {
-        fake.Bar, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
+        fake.Bar, fake.Shell, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
         std.sys.SystemEnv, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed,
     } {
         macos.fake.Control.activate(macos.apps.App { pid: 7, name: "Mail" })

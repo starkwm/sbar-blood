@@ -16,7 +16,7 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -29,6 +29,38 @@ pub struct Action { pub kind: ActionKind, pub value: str }
 
 @derive(Eq, Show)
 pub struct Symbol { pub name: str, pub font: str = "", pub size: Option<f64> = .None }
+
+@derive(Copy, Eq, Show)
+pub enum RefreshMode { Event, Interval, Manual }
+
+/// When an item takes a new value, besides a `trigger` naming it or `event`.
+@derive(Eq, Show)
+pub struct Refresh {
+    pub mode: RefreshMode
+    pub interval_ns: u64 = 0
+    pub event: Option<str> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum OnError { Show, KeepLast, Hide }
+
+/// How a command item looks in one state.
+@derive(Eq, Show)
+pub struct Appearance { pub symbol: Option<Symbol> = .None, pub tint: Option<str> = .None }
+
+@derive(Eq, Show)
+pub struct ShellCommand {
+    pub script: str
+    pub timeout_ms: u64 = 5_000
+    pub merge_stderr: bool = true
+    pub json: bool = false
+    pub max_length: u64 = 256
+    pub on_error: OnError = .Show
+    pub running: Appearance = Appearance {}
+    pub success: Appearance = Appearance {}
+    pub failure: Appearance = Appearance {}
+    pub show_symbol: bool = true
+}
 
 @derive(Copy, Eq, Show)
 pub struct Margin { pub top: f64 = 0.0, pub bottom: f64 = 0.0, pub left: f64 = 0.0, pub right: f64 = 0.0 }
@@ -79,7 +111,7 @@ pub struct Item {
     /// The position of the item it is nested in.
     pub parent: Option<u64> = .None
     pub enabled: bool = true
-    pub text: str = ""
+    pub text: Option<Template> = .None
     pub symbol: Option<Symbol> = .None
     pub symbol_right: bool = false
     pub format: str = ""
@@ -89,6 +121,9 @@ pub struct Item {
     pub priority: i64 = 0
     pub style: ItemStyle = ItemStyle {}
     pub action: Option<Action> = .None
+    pub refresh: Option<Refresh> = .None
+    /// Set exactly when `kind` is `Command`.
+    pub command: Option<ShellCommand> = .None
     /// Text shown in a popover when the item is clicked.
     pub popup: Option<str> = .None
     pub item_spacing: f64 = 4.0
@@ -109,7 +144,22 @@ pub struct Configuration {
 /// Whether a click opens a popover. A group's children take its clicks, so it never does.
 pub fn Item.opens_popup(item: Item) -> bool { item.kind == .Popup || (item.popup.is_some() && item.kind != .Group) }
 
-priv fn invalid(path: str, reason: str) -> ConfigError { ConfigError { message: "$path: $reason" } }
+/// Whether the item and everything it is nested in are enabled.
+pub fn Configuration.is_active(config: Configuration, index: u64) -> bool {
+    let at = index
+    while config.items[at].enabled {
+        let .Some(parent) = config.items[at].parent else { return true }
+        at = parent
+    }
+    false
+}
+
+/// Whether both run the same way, whatever they look like.
+pub fn ShellCommand.runs_like(a: ShellCommand, b: ShellCommand) -> bool {
+    a.script == b.script && a.timeout_ms == b.timeout_ms && a.merge_stderr == b.merge_stderr && a.json == b.json
+}
+
+fn invalid(path: str, reason: str) -> ConfigError { ConfigError { message: "$path: $reason" } }
 
 pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { ConfigError } {
     let normalized = try { configuration.jsonc.normalize(data)? } catch {
@@ -233,6 +283,8 @@ priv fn decode_style(parent: std.json.Value, parent_path: str, key: str) -> Item
     }
 }
 
+priv const REMOVED_TEXT: str = "This text setting was removed. Use the item's top-level 'text' template instead."
+
 /// Reads the item list at `key`, then the lists nested in it.
 priv fn decode_items(
     owner: std.json.Value,
@@ -274,10 +326,11 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "spacer" => ItemType.Spacer
         "group" => ItemType.Group
         "popup" => ItemType.Popup
+        "command" => ItemType.Command
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "secondaryAction", "refresh", "command", "plugin",
+        "secondaryAction", "plugin",
         "frontApplication", "yabai", "aerospace", "spaces", "media", "throughput", "disk", "memory", "cpu",
         "battery", "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
         "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn", "network",
@@ -286,15 +339,20 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
 
-    let text = string(value, path, "text")?
-    if text is .Some(literal) {
-        match kind {
-            .Divider | .Spacer | .Group => fail invalid("$path.text", "This item has no text.")
-            .Text | .Popup => if literal.contains("{") || literal.contains("}") {
-                fail unsupported("$path.text", "Text templates")
-            }
-            _ => fail unsupported("$path.text", "Text templates")
+    if child(value, "label").is_some() { fail invalid("$path.label", REMOVED_TEXT) }
+    let text: Option<Template> = .None
+    if string(value, path, "text")? is .Some(source) {
+        if kind == .Divider || kind == .Spacer || kind == .Group {
+            fail invalid("$path.text", "This item has no text.")
         }
+        text = .Some(Template.parse(source, kind, "$path.text")?)
+    }
+    let command: Option<ShellCommand> = .None
+    if child(value, "command") is .Some(settings) {
+        if kind != .Command { fail invalid(path, "Widget settings must match the item type.") }
+        command = .Some(decode_command(settings, "$path.command")?)
+    } else if kind == .Command {
+        fail invalid("$path.command", "Command settings are required.")
     }
     if kind != .Group {
         for key in ["itemSpacing", "childStyle"] {
@@ -319,8 +377,12 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         kind
         section
         enabled: boolean(value, path, "enabled")? ?? true
-        text: text ?? (if kind == .Popup { id.clone() } else { "" })
-        symbol: decode_symbol(value, path)?
+        text
+        symbol: if child(value, "symbol") is .Some(symbol) {
+            .Some(decode_symbol(symbol, "$path.symbol", .None, .None)?)
+        } else {
+            .None
+        }
         symbol_right: choice(value, path, "symbolPosition", ["left", "right"])? == .Some("right")
         format: string(value, path, "format")? ?? ""
         date_style: choice(value, path, "dateStyle", styles)? ?? ""
@@ -329,25 +391,98 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         priority: priority.to_i64()
         style: decode_style(value, path, "style")?
         action: decode_action(value, path)?
+        refresh: decode_refresh(value, path)?
+        command
         popup: string(value, path, "popup")?
         item_spacing: ranged(value, path, "itemSpacing", 96.0)? ?? 4.0
         child_style: decode_style(value, path, "childStyle")?
     }
 }
 
-priv fn decode_symbol(item: std.json.Value, item_path: str) -> Option<Symbol> fails { ConfigError } {
-    let .Some(value) = child(item, "symbol") else { return .None }
-    if value.as_str() is .Some(name) { return .Some(Symbol { name }) }
-    let path = "$item_path.symbol"
+/// Reads a symbol name, or a glyph whose font and size default to `font` and `size`.
+fn decode_symbol(value: std.json.Value, path: str, font: Option<str>, size: Option<f64>) -> Symbol fails { ConfigError } {
+    if value.as_str() is .Some(name) { return Symbol { name } }
     require_object(value, path)?
     let name = string(value, path, "glyph")? ?? ""
-    let font = string(value, path, "font")? ?? ""
-    let size = number(value, path, "size")?
-    let points = size ?? 13.0
-    if name.trim().is_empty() || font.trim().is_empty() || points < 8.0 || points > 72.0 {
+    let own_font = string(value, path, "font")?
+    let family = if own_font.is_some() { own_font.clone() } else { font.clone() }
+    let own_size = number(value, path, "size")?
+    let chosen = if own_size.is_some() { own_size } else { size }
+    let points = chosen ?? 13.0
+    if name.trim().is_empty() || (family ?? "").trim().is_empty() || points < 8.0 || points > 72.0 {
         fail invalid(path, "Glyph and font must not be blank; size must be between 8 and 72.")
     }
-    .Some(Symbol { name, font, size })
+    Symbol { name, font: family ?? "", size: chosen }
+}
+
+priv fn decode_refresh(item: std.json.Value, item_path: str) -> Option<Refresh> fails { ConfigError } {
+    let .Some(value) = child(item, "refresh") else { return .None }
+    let path = "$item_path.refresh"
+    require_object(value, path)?
+    let mode = match choice(value, path, "mode", ["event", "interval", "manual"])? {
+        .Some("event") => RefreshMode.Event
+        .Some("interval") => RefreshMode.Interval
+        .Some(_) => RefreshMode.Manual
+        .None => fail invalid("$path.mode", "Required value is missing.")
+    }
+    let seconds = within(value, path, "seconds", 1.0, 86400.0)?
+    if mode == .Interval && seconds.is_none() { fail invalid("$path.seconds", "An interval needs a duration.") }
+    .Some(Refresh {
+        mode
+        interval_ns: ((seconds ?? 0.0) * 1.0e9).to_u64()
+        event: string(value, path, "event")?
+    })
+}
+
+priv fn decode_command(value: std.json.Value, path: str) -> ShellCommand fails { ConfigError } {
+    require_object(value, path)?
+    if child(value, "showValue").is_some() { fail invalid("$path.showValue", REMOVED_TEXT) }
+    let .Some(script) = string(value, path, "script")? else {
+        fail invalid("$path.script", "Required value is missing.")
+    }
+    if script.trim().is_empty() { fail invalid("$path.script", "Must not be blank.") }
+    let max_length = number(value, path, "maxLength")? ?? 256.0
+    if std.f64.trunc(max_length) != max_length || max_length < 1.0 || max_length > 4096.0 {
+        fail invalid("$path.maxLength", "Must be between 1 and 4096.")
+    }
+    let output = choice(value, path, "output", ["stdout", "combined"])?
+    let json = choice(value, path, "format", ["text", "json"])? == .Some("json")
+    if json && output == .Some("combined") { fail invalid("$path.output", "JSON output requires stdout.") }
+
+    let symbols = child(value, "symbols") ?? std.json.Value.Null
+    let tints = child(value, "tints") ?? std.json.Value.Null
+    if !symbols.is_null() {
+        require_object(symbols, "$path.symbols")?
+        let font = string(symbols, "$path.symbols", "font")?
+        if font is .Some(name) && name.trim().is_empty() { fail invalid("$path.symbols.font", "Must not be blank.") }
+        let _ = within(symbols, "$path.symbols", "size", 8.0, 72.0)?
+    }
+    if !tints.is_null() { require_object(tints, "$path.tints")? }
+    ShellCommand {
+        script
+        timeout_ms: ((within(value, path, "timeout", 0.1, 60.0)? ?? 5.0) * 1000.0).to_u64()
+        merge_stderr: !json && output != .Some("stdout")
+        json
+        max_length: max_length.to_u64()
+        on_error: match choice(value, path, "onError", ["show", "keepLast", "hide"])? ?? "show" {
+            "keepLast" => .KeepLast
+            "hide" => .Hide
+            _ => .Show
+        }
+        running: decode_appearance(symbols, tints, path, "running")?
+        success: decode_appearance(symbols, tints, path, "success")?
+        failure: decode_appearance(symbols, tints, path, "failure")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_appearance(symbols: std.json.Value, tints: std.json.Value, path: str, state: str) -> Appearance fails { ConfigError } {
+    let symbol: Option<Symbol> = .None
+    if child(symbols, state) is .Some(found) {
+        let font = string(symbols, "$path.symbols", "font")?
+        symbol = .Some(decode_symbol(found, "$path.symbols.$state", font, number(symbols, "$path.symbols", "size")?)?)
+    }
+    Appearance { symbol, tint: color(tints, "$path.tints", state)? }
 }
 
 priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fails { ConfigError } {
@@ -375,7 +510,7 @@ priv fn unsupported(path: str, subject: str) -> ConfigError {
 
 priv fn join_path(path: str, key: str) -> str { if path.is_empty() { key.clone() } else { "$path.$key" } }
 
-priv fn child(value: std.json.Value, key: str) -> Option<std.json.Value> {
+fn child(value: std.json.Value, key: str) -> Option<std.json.Value> {
     let .Some(found) = value.get_first_view(key) else { return .None }
     if found.is_null() { .None } else { .Some(found.to_owned()) }
 }
@@ -392,13 +527,13 @@ priv fn object(value: std.json.Value, path: str, key: str) -> std.json.Value fai
     found
 }
 
-priv fn string(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
+fn string(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
     let .Some(found) = child(value, key) else { return .None }
     let .Some(text) = found.as_str() else { fail invalid(join_path(path, key), "Expected a string.") }
     .Some(text)
 }
 
-priv fn boolean(value: std.json.Value, path: str, key: str) -> Option<bool> fails { ConfigError } {
+fn boolean(value: std.json.Value, path: str, key: str) -> Option<bool> fails { ConfigError } {
     let .Some(found) = child(value, key) else { return .None }
     let .Some(flag) = found.as_bool() else { fail invalid(join_path(path, key), "Expected true or false.") }
     .Some(flag)
@@ -410,12 +545,16 @@ priv fn number(value: std.json.Value, path: str, key: str) -> Option<f64> fails 
     .Some(parsed)
 }
 
-priv fn ranged(value: std.json.Value, path: str, key: str, max: f64) -> Option<f64> fails { ConfigError } {
+priv fn within(value: std.json.Value, path: str, key: str, min: f64, max: f64) -> Option<f64> fails { ConfigError } {
     let found = number(value, path, key)?
-    if found is .Some(n) && (n < 0.0 || n > max) {
-        fail invalid(join_path(path, key), "Must be between 0.0 and $max.")
+    if found is .Some(n) && (n < min || n > max) {
+        fail invalid(join_path(path, key), "Must be between $min and $max.")
     }
     found
+}
+
+priv fn ranged(value: std.json.Value, path: str, key: str, max: f64) -> Option<f64> fails { ConfigError } {
+    within(value, path, key, 0.0, max)?
 }
 
 priv fn choice(value: std.json.Value, path: str, key: str, allowed: [str]) -> Option<str> fails { ConfigError } {
@@ -426,7 +565,7 @@ priv fn choice(value: std.json.Value, path: str, key: str, allowed: [str]) -> Op
     fail invalid(join_path(path, key), "Unexpected value '$found'.")
 }
 
-priv fn color(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
+fn color(value: std.json.Value, path: str, key: str) -> Option<str> fails { ConfigError } {
     let .Some(found) = string(value, path, key)? else { return .None }
     let valid = (found.len() == 7 || found.len() == 9) && found.byte(0) == '#'
     if valid {

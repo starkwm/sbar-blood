@@ -7,6 +7,7 @@ pub const USAGE: str = """
 Usage: sbar [start] [--config PATH]
        sbar validate [--config PATH]
        sbar query [--diagnostics | --displays] [--socket PATH]
+       sbar trigger EVENT [JSON] [--socket PATH]
        sbar reload [--socket PATH]
        sbar stop [--socket PATH]
        sbar --version
@@ -32,7 +33,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "trigger", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
 
@@ -40,6 +41,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
     let config: Option<str> = .None
     let socket: Option<str> = .None
     let selector: Option<str> = .None
+    let operands: Vec<str> = []
     while at < arguments.len {
         let word = arguments[at].clone()
         at += 1
@@ -48,6 +50,11 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         if command == "query" && (word == "--diagnostics" || word == "--displays") {
             if selector.is_some() { fail UsageError { message: "Choose either --diagnostics or --displays." } }
             selector = .Some(word[2..word.len()].clone())
+            continue
+        }
+
+        if command == "trigger" && !word.starts_with("-") && operands.len() < 2 {
+            operands.push(word)
             continue
         }
 
@@ -65,13 +72,23 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         if takes_config { config = .Some(expand_home(value)) } else { socket = .Some(expand_home(value)) }
     }
 
+    if command == "trigger" && operands.is_empty() { fail UsageError { message: "Missing the event to trigger." } }
+    let payload: Option<std.json.Value> = .None
+    if operands.len() == 2 {
+        payload = .Some(try { std.json.Value.parse_bytes(std.bytes.of_str(operands[1]))? } catch {
+            _ => fail UsageError { message: "The value for '${operands[0]}' is not valid JSON." }
+        })
+    }
+    if selector is .Some(name) { operands.push(name.clone()) }
+
     match command {
         "start" => .Start { config: config ?? default_config() }
         "validate" => .Validate { config: config ?? default_config() }
         _ => .Send {
             request: ipc.message.ControlRequest {
                 command
-                arguments: if selector is .Some(name) { [name.clone()] } else { [] }
+                arguments: if operands.is_empty() { [] } else { [operands[0].clone()] }
+                value: payload
             }
             socket: socket ?? "${default_directory()}/control.sock"
         }

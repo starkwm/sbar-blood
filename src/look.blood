@@ -1,0 +1,139 @@
+/// What an item shows, before styles and layout.
+namespace sbar
+
+@derive(Eq, Show)
+pub struct Look {
+    pub text: str = ""
+    /// What VoiceOver reads.
+    pub label: str = ""
+    pub symbol: Option<Symbol> = .None
+    /// Replaces the style's tint.
+    pub tint: Option<str> = .None
+    pub hidden: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommandStatus { Running, Success, Failure }
+
+/// The output of a command that succeeded.
+@derive(Eq, Show)
+pub struct CommandValue {
+    pub text: str
+    pub symbol: Option<Symbol> = .None
+    pub tint: Option<str> = .None
+    pub hidden: bool = false
+}
+
+@derive(Eq, Show)
+pub struct CommandState {
+    pub status: CommandStatus = .Running
+    pub last_success: Option<CommandValue> = .None
+    pub error: str = ""
+}
+
+/// Presents an item whose own value is `value`. Command items use `state` instead.
+pub fn present(item: Item, value: str, state: CommandState) -> Look {
+    let look = if item.command is .Some(command) {
+        present_command(item, command, state)
+    } else {
+        Look { text: value.clone(), label: value.clone(), symbol: item.symbol.clone() }
+    }
+    let .Some(template) = item.text else { return look }
+
+    let status = match state.status {
+        .Running => "running"
+        .Success => "success"
+        .Failure => "failure"
+    }
+    let rendered = template.render([
+        Field { name: "value", value: look.text.clone() },
+        Field { name: "id", value: item.id.clone() },
+        Field { name: "name", value: value.clone() },
+        Field { name: "status", value: status },
+        Field { name: "error", value: state.error.clone() },
+    ])
+    if template.has_symbol() && !rendered.symbol { look.symbol = .None }
+    if item.command.is_none() { look.label = rendered.text.clone() }
+    look.text = rendered.text.clone()
+    look
+}
+
+priv fn present_command(item: Item, command: ShellCommand, state: CommandState) -> Look {
+    let failed = state.status == .Failure
+    let shown = if failed && command.on_error != .KeepLast { Option<CommandValue>.None } else { state.last_success.clone() }
+    let appearance = match state.status {
+        .Running => command.running.clone()
+        .Success => command.success.clone()
+        .Failure => command.failure.clone()
+    }
+    let look = Look { symbol: appearance.symbol.clone(), tint: appearance.tint.clone() }
+    if shown is .Some(value) {
+        look.text = value.text.clone()
+        if look.symbol.is_none() { look.symbol = value.symbol.clone() }
+        if look.tint.is_none() { look.tint = value.tint.clone() }
+        look.hidden = value.hidden
+    } else {
+        look.text = if failed { state.error.clone() } else { "…" }
+    }
+    if item.symbol.is_some() { look.symbol = item.symbol.clone() }
+    if !command.show_symbol { look.symbol = .None }
+    if failed && command.on_error == .Hide { look.hidden = true }
+    look.text = shorten(look.text, command.max_length)
+    look.label = look.text.clone()
+    look
+}
+
+/// Puts `text` on one line of at most `limit` characters.
+fn shorten(text: str, limit: u64) -> str {
+    let line = std.text.join(std.text.split_whitespace(text), " ")
+    if std.text.grapheme_count(line) <= limit { return line }
+    let end: u64 = 0
+    for _ in 1..limit { end = std.text.next_grapheme(line, end) }
+    "${line[0..end]}…"
+}
+
+/// Records how a run ended.
+pub fn CommandState.finish(mut state: CommandState, command: ShellCommand, outcome: Outcome) {
+    let error = match outcome {
+        .TimedOut => "Command timed out."
+        .TooLong => "Command exceeded 64 KB of output."
+        .Exited { code, output } => {
+            let text = output.trim()
+            if code != 0 {
+                "Exit $code: $text"
+            } else {
+                match (try decode_value(text, command.json)) {
+                    .Ok(value) => {
+                        state.last_success = .Some(value.clone())
+                        ""
+                    }
+                    .Err(e) => e.message.clone()
+                }
+            }
+        }
+    }
+    state.status = if error.is_empty() { .Success } else { .Failure }
+    state.error = error
+}
+
+priv fn decode_value(output: str, json: bool) -> CommandValue fails { ConfigError } {
+    if !json { return CommandValue { text: output.clone() } }
+    let malformed = ConfigError { message: "Invalid command JSON" }
+    let root = try { std.json.Value.parse_bytes(std.bytes.of_str(output))? } catch { _ => fail malformed }
+    let value = try {
+        let .Some(text) = string(root, "", "text")? else { fail malformed.clone() }
+        let symbol = if child(root, "symbol") is .Some(found) {
+            Option<Symbol>.Some(decode_symbol(found, "", .None, .None)?)
+        } else {
+            Option<Symbol>.None
+        }
+        // Only its type: a string that is not a color has an error of its own.
+        let _ = string(root, "", "tint")?
+        CommandValue { text, symbol, hidden: boolean(root, "", "hidden")? ?? false }
+    } catch { ConfigError { .. } => fail malformed }
+    value.tint = color(root, "command result", "tint")?
+    if value.symbol is .Some(symbol) && symbol.name.trim().is_empty() {
+        fail invalid("command result.symbol", "Must not be blank.")
+    }
+    value
+}

@@ -1,16 +1,8 @@
 /// Places the bar on a screen and its items on the bar.
 namespace sbar
 
-/// What changes while the configuration stays the same.
-@derive(Eq)
-pub struct Values {
-    pub front_application: str = ""
-    /// Formatted dates by item position; empty for other items.
-    pub dates: Vec<str> = []
-}
-
 /// A measured item. `size` is its content without padding.
-priv struct Placed { index: u64, width: f64, size: Size, content: Content, style: ItemStyle, children: Vec<Placed> = [] }
+priv struct Placed { index: u64, width: f64, size: Size, content: Content, label: str, style: ItemStyle, children: Vec<Placed> = [] }
 
 /// The item's height with padding.
 priv fn Placed.height(p: Placed) -> f64 { p.size.height + (p.style.vertical_padding ?? 0.0) * 2.0 }
@@ -52,7 +44,7 @@ pub fn regions(start: f64, end: f64, has_center: bool, notch: Option<(f64, f64)>
     [(start, start + side), (middle, middle + center), (end - side, end)]
 }
 
-pub fn layout_panel(config: Configuration, screen: Screen, values: Values, generation: u32) -> Panel needs { Bar } {
+pub fn layout_panel(config: Configuration, screen: Screen, looks: Vec<Look>, generation: u32) -> Panel needs { Bar } {
     let theme = config.theme
     let frame = bar_frame(screen, config.bar)
     let padding = theme.horizontal_padding.min(frame.width / 2.0)
@@ -68,9 +60,9 @@ pub fn layout_panel(config: Configuration, screen: Screen, values: Values, gener
     }
     let areas = regions(padding, frame.width - padding, has_center, notch)
     let nodes: Vec<Node> = []
-    place_section(config, .Left, areas[0], 0.0, frame.height, values, mut nodes)
-    place_section(config, .Center, areas[1], if notch.is_some() { 0.0 } else { 0.5 }, frame.height, values, mut nodes)
-    place_section(config, .Right, areas[2], 1.0, frame.height, values, mut nodes)
+    place_section(config, .Left, areas[0], 0.0, frame.height, looks, mut nodes)
+    place_section(config, .Center, areas[1], if notch.is_some() { 0.0 } else { 0.5 }, frame.height, looks, mut nodes)
+    place_section(config, .Right, areas[2], 1.0, frame.height, looks, mut nodes)
     Panel {
         display: screen.id
         frame
@@ -86,9 +78,9 @@ priv const POPUP_SPACING: f64 = 8.0
 priv const POPUP_MAX_WIDTH: f64 = 448.0
 
 /// The popover for the item at `anchor`, listing the item's children in a column.
-pub fn layout_popup(config: Configuration, anchor: u64, values: Values) -> Popup needs { Bar } {
+pub fn layout_popup(config: Configuration, anchor: u64, looks: Vec<Look>) -> Popup needs { Bar } {
     let item = config.items[anchor]
-    let rows = measure_children(config, anchor, inherited_style(config, anchor), values)
+    let rows = measure_children(config, anchor, inherited_style(config, anchor), looks)
     let nodes: Vec<Node> = []
     let width: f64 = 0.0
     let y: f64 = 0.0
@@ -128,7 +120,7 @@ priv fn place_section(
     area: (f64, f64),
     align: f64,
     height: f64,
-    values: Values,
+    looks: Vec<Look>,
     mut nodes: Vec<Node>,
 ) needs { Bar } {
     let theme = config.theme
@@ -138,7 +130,7 @@ priv fn place_section(
     while i < config.items.len() {
         let item = config.items[i]
         if item.parent.is_none() && item.section == section {
-            if measure_item(config, i, theme.item_style, values) is .Some(entry) { placed.push(entry.clone()) }
+            if measure_item(config, i, theme.item_style, looks) is .Some(entry) { placed.push(entry.clone()) }
         }
         i += 1
     }
@@ -163,16 +155,18 @@ priv fn place_section(
 }
 
 /// Measures an item and its children. `.None` when it is disabled, or a group with nothing to show.
-priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, values: Values) -> Option<Placed> needs { Bar } {
+priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, looks: Vec<Look>) -> Option<Placed> needs { Bar } {
     let item = config.items[index]
-    if !item.enabled { return .None }
+    let look = looks[index]
+    if !item.enabled || look.hidden { return .None }
     let style = resolve(item.style, defaults)
+    if look.tint.is_some() { style.tint = look.tint.clone() }
     let children: Vec<Placed> = []
     if item.kind == .Group {
-        children = measure_children(config, index, resolve(item.child_style, defaults), values)
+        children = measure_children(config, index, resolve(item.child_style, defaults), looks)
         if children.is_empty() { return .None }
     }
-    let content = content_of(item, style, index, values)
+    let content = content_of(item, style, look)
     let size = match item.kind {
         .Divider => Size { width: 1.0, height: 16.0 }
         .Spacer => Size { width: 8.0, height: 0.0 }
@@ -185,31 +179,26 @@ priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, val
     }
     let natural = size.width + (style.horizontal_padding ?? 0.0) * 2.0
     let width = style.width ?? natural.max(style.min_width ?? 0.0)
-    .Some(Placed { index, width, size, content, style, children })
+    .Some(Placed { index, width, size, content, label: look.label.clone(), style, children })
 }
 
-priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, values: Values) -> Vec<Placed> needs { Bar } {
+priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, looks: Vec<Look>) -> Vec<Placed> needs { Bar } {
     let children: Vec<Placed> = []
     let i = parent + 1
     while i < config.items.len() {
         if config.items[i].parent == .Some(parent) {
-            if measure_item(config, i, defaults, values) is .Some(entry) { children.push(entry.clone()) }
+            if measure_item(config, i, defaults, looks) is .Some(entry) { children.push(entry.clone()) }
         }
         i += 1
     }
     children
 }
 
-priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> Content {
-    let text = match item.kind {
-        .Text | .Popup => item.text.clone()
-        .Datetime => if index < values.dates.len() { values.dates[index].clone() } else { "" }
-        .FrontApplication => values.front_application.clone()
-        .Divider | .Spacer | .Group => return Content {}
-    }
+priv fn content_of(item: Item, style: ItemStyle, look: Look) -> Content {
+    if item.kind == .Divider || item.kind == .Spacer || item.kind == .Group { return Content {} }
     let size = style.font_size ?? 13.0
     let content = Content {
-        text
+        text: look.text.clone()
         symbol_size: size
         symbol_weight: own(first(style.symbol_font_weight, style.font_weight), "regular")
         symbol_right: item.symbol_right
@@ -217,7 +206,7 @@ priv fn content_of(item: Item, style: ItemStyle, index: u64, values: Values) -> 
         font_size: size
         font_weight: own(style.font_weight, "regular")
     }
-    if item.symbol is .Some(symbol) {
+    if look.symbol is .Some(symbol) {
         content.symbol = symbol.name.clone()
         content.symbol_font = symbol.font.clone()
         content.symbol_size = symbol.size ?? size
@@ -243,7 +232,7 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
     let alignment = own(style.alignment, "center")
     nodes.push(Node {
         index: entry.index
-        label: if entry.content.text.is_empty() { item.id.clone() } else { entry.content.text.clone() }
+        label: if entry.label.is_empty() { item.id.clone() } else { entry.label.clone() }
         frame: Frame { x, y: middle - height / 2.0, width: entry.width, height }
         inner
         content: entry.content.clone()

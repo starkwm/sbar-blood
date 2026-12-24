@@ -4,6 +4,7 @@ namespace sbar
 priv const TICK: u64 = 1
 priv const SOCKET: u64 = 2
 priv const RELOAD: u64 = 3
+priv const DUE: u64 = 4
 priv const SECOND_NS: u64 = 1_000_000_000
 priv const RELOAD_DELAY_NS: u64 = 100_000_000
 
@@ -12,7 +13,7 @@ pub struct DaemonError { pub message: str }
 
 /// Runs the bar until `stop`, SIGINT or SIGTERM.
 pub fn run_daemon(path: str) needs {
-    Bar, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
+    Bar, Shell, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
     std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock,
 } fails { DaemonError } {
     // Taking the socket first means a second bar exits before it draws anything.
@@ -26,6 +27,8 @@ pub fn run_daemon(path: str) needs {
 
     let .Some(bar_fd) = Bar.start() else { fail DaemonError { message: "Could not start AppKit." } }
     defer Bar.stop()
+    let .Some(shell_fd) = Shell.open() else { fail DaemonError { message: "Could not watch commands." } }
+    defer Shell.close()
     let l = try { macos.loop.MainLoop.open()? } catch { e => fail loop_error(e) }
     defer macos.loop.MainLoop.close(move l)
     let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
@@ -40,6 +43,7 @@ pub fn run_daemon(path: str) needs {
 
     try {
         macos.loop.MainLoop.watch(l, bar_fd)?
+        macos.loop.MainLoop.watch(l, shell_fd)?
         macos.loop.MainLoop.watch(l, watch_fd)?
         if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) { macos.loop.MainLoop.watch(l, fd)? }
         if std.sys.Signals.poll_fd(signals) is .Some(fd) { macos.loop.MainLoop.watch(l, fd.raw_fd())? }
@@ -66,7 +70,14 @@ pub fn run_daemon(path: str) needs {
                 .Clicked { display, depth, index, generation } => app.click(display, depth, index, generation)
                 .Missed { depth } => app.close_popups(depth)
                 .ScreensChanged => app.render()
+                .Sleeping => app.suspend()
+                .Woke => app.resume()
             }
+        }
+        while Shell.next() is .Some(finished) { app.finish(finished) }
+        match app.next_due_ns() {
+            .Some(delay) => macos.loop.MainLoop.after(l, DUE, delay)
+            .None => macos.loop.MainLoop.cancel(l, DUE)
         }
         match ipc.service.ControlSocket.next_deadline_ns(socket) {
             .Some(delay) => macos.loop.MainLoop.after(l, SOCKET, delay)
@@ -78,9 +89,10 @@ pub fn run_daemon(path: str) needs {
         match event {
             .App(.Activated(front)) => app.set_front_application(front.name)
             .Timer(id) if id == TICK => {
-                app.tick()
+                app.update()
                 schedule_tick(l)
             }
+            .Timer(id) if id == DUE => app.run_due()
             .Timer(id) if id == RELOAD => {
                 configuration.watcher.FileWatcher.renew(watch)
                 app.reload()
@@ -98,7 +110,7 @@ pub fn run_daemon(path: str) needs {
 
 /// Answers waiting requests. Returns false once a `stop` reply has been sent.
 priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
-    Bar, ipc.service.ControlSocket, std.sys.Fs,
+    Bar, Shell, ipc.service.ControlSocket, std.sys.Fs, std.sys.Clock,
 } fails { DaemonError } {
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(0))? } catch {
         e => fail DaemonError { message: e.message() }

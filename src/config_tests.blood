@@ -56,8 +56,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
         let suffix = "is not supported by sbar-blood yet."
         assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"battery\"}") == "items.left[0].type: The item type 'battery' $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"refresh\":{}}") == "items.left[0].refresh: This setting $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"datetime\",\"text\":\"{value}\"}") == "items.left[0].text: Text templates $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"plugin\":{}}") == "items.left[0].plugin: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
 }
@@ -74,5 +73,49 @@ test "decode checks nested items like top-level ones" {
         for i in 0..8 { nested = "{\"id\":\"g$i\",\"type\":\"group\",\"children\":[$nested]}" }
         assert item_error(nested) == "ok"
         assert item_error("{\"id\":\"top\",\"type\":\"group\",\"children\":[$nested]}").ends_with("at most eight levels.")
+    }
+}
+
+test "decode reads command and refresh settings" {
+    provide { fake.Bar } {
+        let config = Configuration.decode(std.bytes.of_str("""
+{"schemaVersion": 1, "bar": {}, "items": {"left": [{"id": "a", "type": "command",
+    "command": {"script": "x", "timeout": 0.5, "output": "stdout", "onError": "keepLast",
+        "symbols": {"font": "F", "size": 20, "running": {"glyph": "r"}, "failure": "bolt"},
+        "tints": {"failure": "#ff0000"}},
+    "refresh": {"mode": "interval", "seconds": 1.5, "event": "go"}}]}}
+"""))?
+        assert config.items[0].refresh == .Some(Refresh { mode: .Interval, interval_ns: 1_500_000_000, event: .Some("go") })
+        assert config.items[0].command == .Some(ShellCommand {
+            script: "x"
+            timeout_ms: 500
+            merge_stderr: false
+            on_error: .KeepLast
+            running: Appearance { symbol: .Some(Symbol { name: "r", font: "F", size: .Some(20.0) }) }
+            failure: Appearance { symbol: .Some(Symbol { name: "bolt" }), tint: .Some("#ff0000") }
+        })
+    }
+}
+
+priv fn command_error(settings: str) -> str needs { Bar } {
+    item_error("{\"id\":\"a\",\"type\":\"command\",\"command\":{\"script\":\"x\",$settings}}")
+}
+
+test "decode checks command and refresh settings" {
+    provide { fake.Bar } {
+        assert item_error("{\"id\":\"a\",\"type\":\"command\"}") == "items.left[0].command: Command settings are required."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"command\":{\"script\":\"x\"}}")
+            == "items.left[0]: Widget settings must match the item type."
+        assert item_error("{\"id\":\"a\",\"type\":\"command\",\"command\":{\"script\":\" \"}}")
+            == "items.left[0].command.script: Must not be blank."
+        assert command_error("\"timeout\":61").starts_with("items.left[0].command.timeout: Must be between")
+        assert command_error("\"maxLength\":0") == "items.left[0].command.maxLength: Must be between 1 and 4096."
+        assert command_error("\"format\":\"json\",\"output\":\"combined\"")
+            == "items.left[0].command.output: JSON output requires stdout."
+        assert command_error("\"symbols\":{\"success\":{\"glyph\":\"g\"}}").starts_with("items.left[0].command.symbols.success:")
+        assert command_error("\"tints\":{\"running\":\"red\"}").starts_with("items.left[0].command.tints.running:")
+        assert command_error("\"showValue\":true").contains("was removed")
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"refresh\":{\"mode\":\"interval\"}}")
+            == "items.left[0].refresh.seconds: An interval needs a duration."
     }
 }

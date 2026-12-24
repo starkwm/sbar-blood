@@ -19,7 +19,17 @@
       },
       { "id": "app", "type": "frontApplication", "style": { "fontWeight": "semibold" } }
     ],
-    "center": [{ "id": "title", "type": "text", "text": "sbar-blood", "style": { "tint": "#A6E3A1" } }],
+    "center": [
+      {
+        "id": "load",
+        "type": "command",
+        "symbol": "gauge",
+        "text": "{{#error}}Load unavailable{{/error}}{{^error}}Load {{value}}{{/error}}",
+        "command": { "script": "sysctl -n vm.loadavg | cut -d ' ' -f 2" },
+        "refresh": { "mode": "interval", "seconds": 10, "event": "load" }
+      },
+      { "id": "title", "type": "text", "text": "sbar-blood", "style": { "tint": "#A6E3A1" } }
+    ],
     "right": [
       {
         "id": "links",
