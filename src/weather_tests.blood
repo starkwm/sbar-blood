@@ -1,0 +1,56 @@
+namespace sbar
+
+/// Open-Meteo's answer with these measurements after the time.
+fn weather_answer(measurements: str) -> str { "{\"elevation\":16.0,\"current\":{\"time\":1798151400,\"interval\":900,$measurements}}" }
+
+priv const RAINY: str = "\"temperature_2m\":-0.4,\"apparent_temperature\":-5.5,\"relative_humidity_2m\":80,\"weather_code\":61,\"is_day\":0,\"wind_speed_10m\":18.52"
+
+test "an answer needs a sensible temperature, code and time of day" {
+    let reading = decode_weather(weather_answer(RAINY)) ?? WeatherReading { temperature: 0.0, code: 0, is_day: true, time: 0 }
+    assert reading.temperature == -0.4
+    assert reading.wind_speed == .Some(18.52)
+    assert !reading.is_day
+    assert decode_weather(weather_answer("\"temperature_2m\":1,\"weather_code\":0,\"is_day\":1,\"wind_speed_10m\":null")).is_some()
+    for wrong in [
+        weather_answer("\"weather_code\":0,\"is_day\":1"), weather_answer("\"temperature_2m\":1,\"weather_code\":0,\"is_day\":2"),
+        weather_answer("\"temperature_2m\":1,\"weather_code\":0.5,\"is_day\":1"),
+        weather_answer("\"temperature_2m\":1,\"weather_code\":0,\"is_day\":1,\"relative_humidity_2m\":101"), "{\"error\":true}", "", "<html>",
+    ] {
+        assert decode_weather(wrong) == .None
+    }
+}
+
+/// The look of London's weather with `settings` after the coordinates.
+priv fn weather(settings: str, extra: str, measurements: str, stale: bool = false) -> Look needs { Bar } fails { ConfigError } {
+    let block = ",\"weather\":{\"latitude\":51.5,\"longitude\":-0.1$settings}$extra"
+    let reading = match decode_weather(weather_answer(measurements)) {
+        .Some(found) => Reading.Weather { reading: found.clone(), stale }
+        .None => Reading.None
+    }
+    look("weather", block, reading)?
+}
+
+test "measurements convert before they are rounded" {
+    provide { fake.Bar } {
+        let shown = weather("", "", RAINY, true)?
+        assert shown.text == "0°C"
+        assert shown.label == "Rain, 0°C, stale, weather data by Open-Meteo"
+        assert name_of(shown) == "cloud.rain.fill"
+        assert weather(",\"temperatureUnit\":\"fahrenheit\"", "", RAINY)?.text == "31°F"
+        let text = ",\"text\":\"{{feelsLike}} {{humidity}} {{windSpeed}}{{windSpeedUnit}} {{status}} {{updatedAt}}{{^isDay}} night{{/isDay}}\""
+        assert weather(",\"windSpeedUnit\":\"kn\"", text, RAINY)?.text == "-6 80 10kn available 2026-12-24T22:30:00Z night"
+        assert weather("", text, "\"temperature_2m\":1,\"weather_code\":0,\"is_day\":1")?.text == "  km/h available 2026-12-24T22:30:00Z"
+        assert weather("", "", "")?.text == "Weather unavailable"
+    }
+}
+
+test "a condition's symbol can depend on daylight" {
+    provide { fake.Bar } {
+        let symbols = ",\"symbols\":{\"overcast\":\"o\",\"overcastDay\":\"od\",\"unavailable\":\"u\"}"
+        assert name_of(weather(symbols, "", "\"temperature_2m\":1,\"weather_code\":3,\"is_day\":1")?) == "od"
+        assert name_of(weather(symbols, "", "\"temperature_2m\":1,\"weather_code\":3,\"is_day\":0")?) == "o"
+        assert name_of(weather(symbols, "", "\"temperature_2m\":1,\"weather_code\":1,\"is_day\":0")?) == "moon.stars.fill"
+        assert name_of(weather(symbols, "", "\"temperature_2m\":1,\"weather_code\":42,\"is_day\":0")?) == "questionmark"
+        assert name_of(weather(symbols, "", "")?) == "u"
+    }
+}

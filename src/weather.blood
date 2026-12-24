@@ -1,0 +1,164 @@
+/// Current weather from Open-Meteo, and how a `weather` item shows it.
+namespace sbar
+
+/// Measurements are in °C and km/h, whatever an item shows.
+@derive(Eq, Show)
+pub struct WeatherReading {
+    pub temperature: f64
+    pub feels_like: Option<f64> = .None
+    pub humidity: Option<f64> = .None
+    pub wind_speed: Option<f64> = .None
+    /// A WMO weather code.
+    pub code: u64
+    pub is_day: bool
+    /// Seconds since 1970.
+    pub time: i64
+}
+
+/// What is known of the weather at a place.
+@derive(Eq)
+pub struct WeatherWatch {
+    pub latitude: f64
+    pub longitude: f64
+    pub interval_ns: u64
+    pub reading: Option<WeatherReading> = .None
+    /// Whether the last request failed.
+    pub failed: bool = false
+    /// The job fetching it, or 0.
+    pub job: u32 = 0
+    /// When to fetch it next.
+    pub due: Option<u64> = .None
+}
+
+/// How long curl may run before the shell stops it. Its own limit is 15 seconds.
+pub const WEATHER_TIMEOUT_MS: u64 = 20_000
+/// How soon to try again after a failure, since a Mac that has just woken is often still offline.
+priv const WEATHER_RETRY_NS: u64 = 60_000_000_000
+
+/// The shell script that fetches the weather. Only numbers go into it.
+pub fn WeatherWatch.script(watch: WeatherWatch) -> str {
+    let place = "latitude=${watch.latitude}&longitude=${watch.longitude}"
+    let current = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m"
+    let units = "temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime"
+    "exec /usr/bin/curl -q -fsS --max-time 15 'https://api.open-meteo.com/v1/forecast?$place&current=$current&$units'"
+}
+
+/// Takes in the end of a request. A failure keeps the last reading.
+pub fn WeatherWatch.finish(mut watch: WeatherWatch, outcome: Outcome, now: u64) {
+    let found: Option<WeatherReading> = match outcome {
+        .Exited { code, output } => if code == 0 { decode_weather(output) } else { .None }
+        _ => .None
+    }
+    watch.job = 0
+    watch.failed = found.is_none()
+    if found.is_some() { watch.reading = move found }
+    let retry = watch.failed && watch.interval_ns > WEATHER_RETRY_NS
+    watch.due = .Some(now + if retry { WEATHER_RETRY_NS } else { watch.interval_ns })
+}
+
+/// Reads Open-Meteo's answer, or nothing when a measurement makes no sense.
+fn decode_weather(text: str) -> Option<WeatherReading> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(std.bytes.of_str(text))
+    let .Some(root) = parsed else { return .None }
+    let .Some(current) = child(root, "current") else { return .None }
+    let reading: Option<WeatherReading> = try read_current(current)
+    reading
+}
+
+priv fn read_current(current: std.json.Value) -> WeatherReading fails { ConfigError } {
+    let wrong = ConfigError { message: "Invalid weather data." }
+    let .Some(temperature) = within(current, "", "temperature_2m", -1000.0, 1000.0)? else { fail wrong }
+    let .Some(code) = whole(current, "", "weather_code", 0, 1000)? else { fail wrong }
+    let .Some(is_day) = whole(current, "", "is_day", 0, 1)? else { fail wrong }
+    // Until 2262, the end of nanosecond timestamps.
+    let .Some(time) = within(current, "", "time", 0.0, 9.2e9)? else { fail wrong }
+    WeatherReading {
+        temperature
+        feels_like: within(current, "", "apparent_temperature", -1000.0, 1000.0)?
+        humidity: within(current, "", "relative_humidity_2m", 0.0, 100.0)?
+        wind_speed: within(current, "", "wind_speed_10m", 0.0, 10000.0)?
+        code: code.to_u64()
+        is_day: is_day == 1
+        time: time.to_i64()
+    }
+}
+
+/// The names of the conditions that can have a symbol of their own.
+pub fn weather_symbol_names() -> Vec<str> {
+    [
+        "clearDay", "clearNight", "partlyCloudyDay", "partlyCloudyNight", "overcast", "overcastDay", "overcastNight", "fog",
+        "drizzle", "freezingDrizzle", "rain", "freezingRain", "snow", "rainShowers", "snowShowers", "thunderstorm",
+        "thunderstormHail", "unknown", "unavailable",
+    ]
+}
+
+/// A weather code's description, its symbol name and its standard symbol.
+priv fn describe_weather(code: u64, is_day: bool) -> (str, str, str) {
+    match code {
+        0 | 1 => {
+            let name = if code == 0 { "Clear sky" } else { "Mainly clear" }
+            if is_day { (name, "clearDay", "sun.max.fill") } else { (name, "clearNight", "moon.stars.fill") }
+        }
+        2 => if is_day { ("Partly cloudy", "partlyCloudyDay", "cloud.sun.fill") } else { ("Partly cloudy", "partlyCloudyNight", "cloud.moon.fill") }
+        3 => ("Overcast", if is_day { "overcastDay" } else { "overcastNight" }, "cloud.fill")
+        45 | 48 => ("Fog", "fog", "cloud.fog.fill")
+        51 | 53 | 55 => ("Drizzle", "drizzle", "cloud.drizzle.fill")
+        56 | 57 => ("Freezing drizzle", "freezingDrizzle", "cloud.sleet.fill")
+        61 | 63 | 65 => ("Rain", "rain", "cloud.rain.fill")
+        66 | 67 => ("Freezing rain", "freezingRain", "cloud.sleet.fill")
+        71 | 73 | 75 | 77 => ("Snow", "snow", "cloud.snow.fill")
+        80 | 81 | 82 => ("Rain showers", "rainShowers", "cloud.rain.fill")
+        85 | 86 => ("Snow showers", "snowShowers", "cloud.snow.fill")
+        95 => ("Thunderstorm", "thunderstorm", "cloud.bolt.rain.fill")
+        96 | 99 => ("Thunderstorm with hail", "thunderstormHail", "cloud.hail.fill")
+        _ => ("Unknown conditions", "unknown", "questionmark")
+    }
+}
+
+priv fn WeatherSettings.symbol(settings: WeatherSettings, name: str) -> Option<Symbol> {
+    for entry in settings.symbols {
+        if entry.name == name { return .Some(entry.symbol.clone()) }
+    }
+    if name == "overcastDay" || name == "overcastNight" { settings.symbol("overcast") } else { .None }
+}
+
+priv fn rounded(value: f64) -> str { "${std.f64.round(value).to_i64()}" }
+priv fn degrees(celsius: f64, fahrenheit: bool) -> str { rounded(if fahrenheit { celsius * 1.8 + 32.0 } else { celsius }) }
+
+fn present_weather(item: Item, settings: WeatherSettings, reading: Option<WeatherReading>, failed: bool, mut fields: Vec<Field>) -> Look {
+    fields.push(flag("available", reading.is_some()))
+    fields.push(flag("stale", reading.is_some() && failed))
+    let .Some(found) = reading else {
+        fields.push(Field { name: "status", value: "unavailable" })
+        return Look {
+            text: "Weather unavailable"
+            label: "Weather unavailable"
+            symbol: pick(item, settings.show_symbol, settings.symbol("unavailable"), "questionmark")
+        }
+    }
+    let (condition, name, standard) = describe_weather(found.code, found.is_day)
+    let unit = if settings.fahrenheit { "°F" } else { "°C" }
+    let (wind_unit, wind_factor): (str, f64) = match settings.wind_unit {
+        "mph" => ("mph", 1.0 / 1.609344)
+        "ms" => ("m/s", 1.0 / 3.6)
+        "kn" => ("kn", 1.0 / 1.852)
+        _ => ("km/h", 1.0)
+    }
+    let temperature = degrees(found.temperature, settings.fahrenheit)
+    fields.push(Field { name: "status", value: if failed { "stale" } else { "available" } })
+    fields.push(Field { name: "temperature", value: temperature.clone() })
+    fields.push(Field { name: "temperatureUnit", value: unit.clone() })
+    fields.push(Field { name: "feelsLike", value: if found.feels_like is .Some(felt) { degrees(felt, settings.fahrenheit) } else { "" } })
+    fields.push(Field { name: "humidity", value: if found.humidity is .Some(humidity) { rounded(humidity) } else { "" } })
+    fields.push(Field { name: "windSpeed", value: if found.wind_speed is .Some(speed) { rounded(speed * wind_factor) } else { "" } })
+    fields.push(Field { name: "windSpeedUnit", value: wind_unit })
+    fields.push(Field { name: "condition", value: condition.clone() })
+    fields.push(Field { name: "weatherCode", value: "${found.code}" })
+    fields.push(flag("isDay", found.is_day))
+    fields.push(Field { name: "updatedAt", value: std.time.format_rfc3339(std.time.Timestamp { ns: found.time * 1_000_000_000 }) })
+    Look {
+        text: "$temperature$unit"
+        label: "$condition, $temperature$unit${if failed { ", stale" } else { "" }}, weather data by Open-Meteo"
+        symbol: pick(item, settings.show_symbol, settings.symbol(name), standard)
+    }
+}

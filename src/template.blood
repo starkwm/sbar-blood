@@ -53,6 +53,17 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
             "upload.value", "upload.unit", "direction", "number", "unit", "index", "total", "available", "first", "last",
         ]
         .Media => ["value", "id", "symbol", "title", "artist", "source", "status", "playing", "available"]
+        .Countdown => [
+            "value", "id", "symbol", "days", "hours", "minutes", "seconds", "totalSeconds", "status", "passed", "target",
+        ]
+        .Weather => [
+            "value", "id", "symbol", "temperature", "temperatureUnit", "feelsLike", "humidity", "windSpeed", "windSpeedUnit",
+            "condition", "weatherCode", "isDay", "updatedAt", "available", "stale", "status",
+        ]
+        .Pomodoro => [
+            "value", "id", "symbol", "phase", "phaseLabel", "status", "remaining", "remainingSeconds", "durationSeconds",
+            "progress", "completedSessions", "cyclesBeforeLongBreak",
+        ]
         _ => ["value", "id", "symbol"]
     }
 }
@@ -66,11 +77,15 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Volume => ["available", "fixed", "muted", "unavailable"]
             .Network => ["cellular", "ethernet", "offline", "other", "wifi"]
             .Media => ["paused", "playing", "stopped", "unknown"]
+            .Countdown => ["passed", "upcoming"]
+            .Weather => ["available", "stale", "unavailable"]
+            .Pomodoro => ["paused", "ready", "running"]
             _ => []
         }
         "source" => ["Music", "Spotify"]
+        "phase" => ["focus", "longBreak", "shortBreak"]
         "direction" => ["download", "upload"]
-        "available" | "charging" | "pluggedIn" | "muted" | "playing" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
+        "available" | "charging" | "pluggedIn" | "muted" | "playing" | "stale" | "isDay" | "passed" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
             | "last" => ["false", "true"]
         _ => []
     }

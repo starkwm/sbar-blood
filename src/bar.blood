@@ -117,6 +117,17 @@ pub struct DateFormat {
     pub at_ms: Option<i64> = .None
 }
 
+/// Matches `TimeSplit` in shim.m.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct TimeSplit {
+    pub days: i64 = 0
+    pub hours: i64 = 0
+    pub minutes: i64 = 0
+    pub seconds: i64 = 0
+    /// Not 0 when part of a second is left over.
+    pub rest: i64 = 0
+}
+
 @derive(Copy, Eq, Show)
 pub enum BarEvent {
     /// `depth` is 0 on the bar, and a popover's own depth inside one.
@@ -148,6 +159,13 @@ pub service Bar {
     fn close_popups(depth: u64)
     fn format_date(format: DateFormat) -> str
     fn is_time_zone(name: str) -> bool
+    /// Turns seconds since 1970 on a clock in the zone into seconds since 1970 in UTC. An empty zone is
+    /// the Mac's own, here and below.
+    fn from_local(seconds: i64, time_zone: str) -> i64
+    /// The time between two moments, in milliseconds since 1970. Its days are the zone's calendar days.
+    fn split_time(from_ms: i64, to_ms: i64, time_zone: str) -> TimeSplit
+    /// Plays the system's Glass sound.
+    fn play_sound() -> bool
     /// Formats a size as macOS does, counting 1024 bytes to the kilobyte for memory and 1000 otherwise.
     fn format_bytes(count: u64, memory: bool) -> str
     /// Replaces a leading `~` with the home directory.
@@ -174,6 +192,9 @@ pub extern service AppKit {
     fn close_popups(depth: u32) = "sbar_close_popups"
     fn is_time_zone(name: [u8]) -> i32 = "sbar_is_time_zone"
     fn format_date(format: [u8], mut out: [u8]) -> i64 = "sbar_format_date"
+    fn from_local(seconds: i64, time_zone: [u8]) -> i64 = "sbar_from_local"
+    fn split_time(from_ms: i64, to_ms: i64, time_zone: [u8], mut split: TimeSplit) = "sbar_split_time"
+    fn play_sound() -> i32 = "sbar_play_sound"
     fn format_bytes(count: u64, memory: i32, mut out: [u8]) -> i64 = "sbar_format_bytes"
     fn expand_path(path: [u8], mut out: [u8]) -> i64 = "sbar_expand_path"
     fn open_url(url: [u8]) -> i32 = "sbar_open_url"
@@ -234,6 +255,13 @@ pub layer Bar.Live: Bar needs { AppKit } {
         text_of(out, count)
     }
     fn is_time_zone(name: str) -> bool { AppKit.is_time_zone(std.bytes.of_str(name)) != 0 }
+    fn from_local(seconds: i64, time_zone: str) -> i64 { AppKit.from_local(seconds, std.bytes.of_str(time_zone)) }
+    fn split_time(from_ms: i64, to_ms: i64, time_zone: str) -> TimeSplit {
+        let split = TimeSplit {}
+        AppKit.split_time(from_ms, to_ms, std.bytes.of_str(time_zone), mut split)
+        split
+    }
+    fn play_sound() -> bool { AppKit.play_sound() != 0 }
     fn format_bytes(count: u64, memory: bool) -> str {
         let out = buffer()
         let length = AppKit.format_bytes(count, if memory { 1 } else { 0 }, mut out.items.slice_mut(0, OUTPUT_BYTES))

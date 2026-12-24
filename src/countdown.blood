@@ -1,0 +1,127 @@
+/// How a `countdown` item shows the time left until its target.
+namespace sbar
+
+/// A date and time as a clock on the wall would show it.
+@derive(Copy, Eq, Show)
+pub struct CountdownTarget {
+    /// Seconds from the start of 1970 on the same clock.
+    pub seconds: i64
+    /// Seconds the clock is ahead of UTC, or `.None` for a clock in the item's time zone.
+    pub offset: Option<i64> = .None
+}
+
+/// Reads `2027-01-01`, `2027-01-01T09:00` or `2027-01-01T09:00:30`. A time may end in `Z` or an offset
+/// such as `+05:30`.
+pub fn parse_target(text: str) -> Option<CountdownTarget> {
+    for i in 0..text.len() {
+        if text.byte(i) >= 128 { return .None }
+    }
+    if text.len() < 10 || text.starts_with("0000") { return .None }
+    let date: Option<std.time.Date> = try std.time.parse_date(text[0..10])
+    let .Some(day) = date else { return .None }
+    let midnight = std.time.days_from_civil(day) * 86_400
+    if text.len() == 10 { return .Some(CountdownTarget { seconds: midnight }) }
+
+    let .Some(minutes) = parse_clock(text, 11) else { return .None }
+    if text.byte(10) != 'T' || minutes >= 24 * 60 { return .None }
+    let seconds = midnight + minutes * 60
+    let at: u64 = 16
+    if at < text.len() && text.byte(at) == ':' {
+        let .Some(extra) = parse_two(text, at + 1) else { return .None }
+        if extra >= 60 { return .None }
+        seconds += extra
+        at += 3
+    }
+    let zone = text[at..text.len()]
+    if zone.is_empty() { return .Some(CountdownTarget { seconds }) }
+    if zone == "Z" { return .Some(CountdownTarget { seconds, offset: .Some(0) }) }
+    let .Some(offset) = parse_clock(text, at + 1) else { return .None }
+    if zone.len() != 6 || offset > 18 * 60 || !(zone.starts_with("+") || zone.starts_with("-")) { return .None }
+    .Some(CountdownTarget { seconds, offset: .Some(if zone.starts_with("-") { -offset * 60 } else { offset * 60 }) })
+}
+
+/// The minutes in the `HH:MM` at `at`.
+priv fn parse_clock(text: str, at: u64) -> Option<i64> {
+    let .Some(hours) = parse_two(text, at) else { return .None }
+    let .Some(minutes) = parse_two(text, at + 3) else { return .None }
+    if text.byte(at + 2) != ':' || minutes >= 60 { return .None }
+    .Some(hours * 60 + minutes)
+}
+
+/// The number written as the two digits at `at`.
+priv fn parse_two(text: str, at: u64) -> Option<i64> {
+    if at + 2 > text.len() { return .None }
+    let tens = text.byte(at)
+    let ones = text.byte(at + 1)
+    if tens < '0' || tens > '9' || ones < '0' || ones > '9' { return .None }
+    .Some((tens - '0').to_i64() * 10 + (ones - '0').to_i64())
+}
+
+/// The days, hours, minutes and seconds in `split`, rounded up to the one at `unit` so that a
+/// countdown never reads zero before its target.
+fn round_up(split: TimeSplit, unit: u64) -> [i64; 4] {
+    let values: [i64; 4] = [split.days, split.hours, split.minutes, split.seconds]
+    let limits: [i64; 4] = [std.i64.MAX, 24, 60, 60]
+    let more = split.rest != 0
+    for i in unit + 1..4 {
+        if values[i] > 0 { more = true }
+        values[i] = 0
+    }
+    if more { values[unit] += 1 }
+    let i = unit
+    while i > 0 {
+        if values[i] >= limits[i] {
+            values[i] -= limits[i]
+            values[i - 1] += 1
+        }
+        i -= 1
+    }
+    values
+}
+
+/// The two largest units down to the one at `last`, such as `12d 4h` or `4m 05s`.
+priv fn describe_left(values: [i64; 4], last: u64) -> str {
+    let letters: [str; 4] = ["d", "h", "m", "s"]
+    let first: u64 = 0
+    while first < last && values[first] == 0 { first += 1 }
+    let text = "${values[first]}${letters[first]}"
+    if first == last { return text }
+    let next = values[first + 1]
+    if first + 1 == 3 { return "$text ${two_digits(next)}s" }
+    if next > 0 { "$text $next${letters[first + 1]}" } else { text }
+}
+
+fn two_digits(number: i64) -> str { if number < 10 { "0$number" } else { "$number" } }
+
+/// How the item looks `now_ms` milliseconds after the start of 1970.
+fn present_countdown(item: Item, settings: CountdownSettings, now_ms: i64, mut fields: Vec<Field>) -> Look needs { Bar } {
+    let target = if settings.target.offset is .Some(offset) {
+        settings.target.seconds - offset
+    } else {
+        Bar.from_local(settings.target.seconds, item.time_zone)
+    }
+    let left_ms = target * 1000 - now_ms
+    let passed = left_ms <= 0
+    let split = if passed { TimeSplit {} } else { Bar.split_time(now_ms, target * 1000, item.time_zone) }
+    let values = round_up(split, settings.unit)
+    let text = if passed { "Passed" } else { describe_left(values, settings.unit) }
+    let total = if passed { 0i64 } else { (left_ms + 999) / 1000 }
+
+    fields.push(Field { name: "days", value: "${values[0]}" })
+    fields.push(Field { name: "hours", value: "${values[1]}" })
+    fields.push(Field { name: "minutes", value: "${values[2]}" })
+    fields.push(Field { name: "seconds", value: "${values[3]}" })
+    fields.push(Field { name: "totalSeconds", value: "$total" })
+    fields.push(Field { name: "status", value: if passed { "passed" } else { "upcoming" } })
+    fields.push(flag("passed", passed))
+    fields.push(Field { name: "target", value: settings.target_text.clone() })
+
+    let appearance = if passed { settings.passed.clone() } else { settings.upcoming.clone() }
+    Look {
+        text: text.clone()
+        label: if passed { "Countdown passed" } else { "Countdown: $text left" }
+        symbol: pick(item, settings.show_symbol, appearance.symbol, if passed { "checkmark.circle" } else { "hourglass" })
+        tint: appearance.tint.clone()
+        hidden: passed && settings.hide_when_passed
+    }
+}

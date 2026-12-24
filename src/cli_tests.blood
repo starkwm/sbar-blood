@@ -50,3 +50,15 @@ test "trigger sends an event and optional JSON" {
         assert (try parse_arguments(["trigger", "go", "1", "2"])) is .Err(_)
     }
 }
+
+test "pomodoro takes one operation" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        assert parse_arguments(["pomodoro", "skip", "--socket", "/s"])? == .Send {
+            request: ipc.message.ControlRequest { command: "pomodoro", arguments: ["skip"] }
+            socket: "/s"
+        }
+        assert (try parse_arguments(["pomodoro"])) is .Err(_)
+        assert (try parse_arguments(["pomodoro", "stop"])) is .Err(_)
+        assert (try parse_arguments(["pomodoro", "start", "skip"])) is .Err(_)
+    }
+}

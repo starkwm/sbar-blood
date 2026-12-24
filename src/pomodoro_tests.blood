@@ -1,0 +1,92 @@
+namespace sbar
+
+priv const MINUTE_NS: u64 = 60 * SECOND_NS
+
+priv fn timer(cycles: u64, auto_start: bool = false) -> Pomodoro {
+    Pomodoro.new(PomodoroRules { timing: PomodoroTiming { cycles_before_long_break: cycles }, auto_start })
+}
+
+/// Runs the current phase to its end from `now`, returning when that is.
+priv fn complete_phase(mut timer: Pomodoro, now: u64) -> u64 {
+    timer.control("start", now)
+    let end = now + timer.remaining_ns
+    timer.reconcile(end, false)
+    end
+}
+
+test "completed focus sessions lead to a long break, which starts the count again" {
+    let shared = timer(2)
+    let now = complete_phase(mut shared, 0)
+    assert (shared.phase, shared.status, shared.completed) == (Phase.ShortBreak, TimerStatus.Ready, 1u64)
+    now = complete_phase(mut shared, now)
+    assert shared.phase == .Focus
+    now = complete_phase(mut shared, now)
+    assert (shared.phase, shared.completed) == (Phase.LongBreak, 2u64)
+    complete_phase(mut shared, now)
+    assert (shared.phase, shared.completed) == (Phase.Focus, 0u64)
+    // A skipped session does not count.
+    shared.control("skip", now)
+    assert (shared.phase, shared.completed) == (Phase.ShortBreak, 0u64)
+}
+
+test "a paused timer keeps its place, and operations that do not apply do nothing" {
+    let shared = timer(4)
+    shared.control("resume", 0)
+    shared.control("pause", 0)
+    assert shared == timer(4)
+    shared.control("toggle", 0)
+    assert !shared.reconcile(10 * MINUTE_NS, false)
+    shared.control("toggle", 10 * MINUTE_NS)
+    assert shared.status == .Paused
+    assert !shared.reconcile(99 * MINUTE_NS, false)
+    shared.control("start", 99 * MINUTE_NS)
+    assert shared.status == .Paused
+    shared.control("resume", 99 * MINUTE_NS)
+    assert !shared.reconcile(113 * MINUTE_NS, false)
+    assert shared.remaining_ns == MINUTE_NS
+    shared.control("reset", 113 * MINUTE_NS)
+    assert shared == timer(4)
+}
+
+test "autoStart begins one whole phase, but not after sleep" {
+    let shared = timer(4, true)
+    shared.control("start", 0)
+    let sleeper = shared.clone()
+    assert shared.reconcile(500 * MINUTE_NS, false)
+    assert (shared.phase, shared.status, shared.remaining_ns) == (Phase.ShortBreak, TimerStatus.Running, 5 * MINUTE_NS)
+    assert sleeper.reconcile(500 * MINUTE_NS, true)
+    assert (sleeper.phase, sleeper.status) == (Phase.ShortBreak, TimerStatus.Ready)
+}
+
+test "new timing waits for a reset" {
+    let shared = timer(4)
+    shared.rules.timing.focus_minutes = 50
+    shared.control("skip", 0)
+    shared.control("skip", 0)
+    assert shared.remaining_ns == 25 * MINUTE_NS
+    assert std.json.encode(shared.to_json()).contains("\"resetRequired\":true")
+    shared.control("reset", 0)
+    assert shared.remaining_ns == 50 * MINUTE_NS
+}
+
+test "each item styles the shared timer its own way" {
+    provide { fake.Bar } {
+        let shared = timer(4)
+        assert look("pomodoro", "", .Pomodoro(shared.clone()))?.text == "Focus 25:00 · Ready"
+        shared.control("start", 0)
+        shared.reconcile(10 * MINUTE_NS + 1, false)
+        let running = look("pomodoro", "", .Pomodoro(shared.clone()))?
+        assert running.text == "Focus 15:00"
+        assert running.label == "Pomodoro, Focus, running, 15 minutes 0 seconds remaining, 0 of 4 focus sessions completed"
+        assert name_of(running) == "timer"
+        shared.control("pause", 0)
+        let settings = ",\"pomodoro\":{\"symbols\":{\"focus\":\"f\"},\"tints\":{\"focus\":\"#111111\",\"paused\":\"#222222\"}}"
+        let paused = look("pomodoro", settings, .Pomodoro(shared.clone()))?
+        assert paused.text == "Focus 15:00 · Paused"
+        assert name_of(paused) == "f"
+        assert paused.tint == .Some("#222222")
+        assert name_of(look("pomodoro", "", .Pomodoro(shared.clone()))?) == "pause.circle"
+        let text = ",\"text\":\"{{phase}} {{progress}}% of {{durationSeconds}}{{#status=paused}}!{{/status}}\""
+        assert look("pomodoro", text, .Pomodoro(shared))?.text == "focus 40% of 1500!"
+    }
+}

@@ -18,6 +18,7 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { WATCH_BATTERY = 1, WATCH_VOLUME = 2, WATCH_NETWORK = 4, WATCH_MEDIA = 8 };
@@ -214,6 +215,14 @@ int32_t sbar_cpu(uint32_t *busy, uint32_t *idle) {
     *busy = info.cpu_ticks[CPU_STATE_USER] + info.cpu_ticks[CPU_STATE_SYSTEM] + info.cpu_ticks[CPU_STATE_NICE];
     *idle = info.cpu_ticks[CPU_STATE_IDLE];
     return 1;
+}
+
+// Sleep
+
+/// How long the Mac has slept since it started, in nanoseconds.
+uint64_t sbar_slept(void) {
+    uint64_t awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - awake;
 }
 
 // Memory

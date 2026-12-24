@@ -55,6 +55,8 @@ pub enum Reading {
     Throughput(Vec<InterfaceRates>)
     /// What each player last announced, the most recent last.
     Media(Vec<Playback>)
+    Weather { reading: WeatherReading, stale: bool }
+    Pomodoro(Pomodoro)
     Spaces(skylight.types.SpaceSnapshot)
 }
 
@@ -71,7 +73,7 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
         .None => false
-        .Command(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) => true
+        .Command(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) => true
         _ => reading != .None
     }
     let look = match item.settings {
@@ -83,6 +85,17 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         .Memory(settings) => present_memory(item, settings, if reading is .Memory(found) { found } else { .None }, mut fields)
         .Disk(settings) => present_disk(item, settings, if reading is .Disk(found) { found } else { .None }, mut fields)
         .Media(settings) => present_media(item, settings, if reading is .Media(found) { found.clone() } else { [] }, mut fields)
+        .Countdown(settings) => present_countdown(item, settings, if reading is .Time(at) { at } else { 0 }, mut fields)
+        .Weather(settings) => if reading is .Weather { reading: found, stale } {
+            present_weather(item, settings, .Some(found), stale, mut fields)
+        } else {
+            present_weather(item, settings, .None, false, mut fields)
+        }
+        .Pomodoro(settings) => if reading is .Pomodoro(timer) {
+            present_pomodoro(item, settings, timer, mut fields)
+        } else {
+            present_missing(item)
+        }
         .Battery(settings) => if reading is .Battery(battery) {
             present_battery(item, settings, battery, mut fields)
         } else {

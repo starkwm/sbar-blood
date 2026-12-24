@@ -60,6 +60,9 @@ pub service Sensors {
     /// `.None` until macOS first reports it, soon after watching starts.
     fn network() -> Option<Connection>
     fn cpu() -> Option<CpuTicks>
+    /// How long the Mac has slept since it started. `Clock.now` stops during sleep, so the sum of the
+    /// two does not.
+    fn slept_ns() -> u64
     fn memory() -> Option<Memory>
     /// Every interface but loopback.
     fn interfaces() -> Option<Vec<InterfaceBytes>>
@@ -88,6 +91,7 @@ pub extern service SensorKit {
     fn volume(mut percentage: i32, mut muted: i32) -> i32 = "sbar_volume"
     fn network() -> i32 = "sbar_network"
     fn cpu(mut busy: u32, mut idle: u32) -> i32 = "sbar_cpu"
+    fn slept_ns() -> u64 = "sbar_slept"
     fn memory(mut used: u64, mut total: u64) -> i32 = "sbar_memory"
     fn interfaces(mut out: [u8]) -> i64 = "sbar_interfaces"
     fn check_disk(path: [u8]) = "sbar_disk_check"
@@ -172,6 +176,7 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         if SensorKit.cpu(mut busy, mut idle) == 0 { return .None }
         .Some(CpuTicks { busy, idle })
     }
+    fn slept_ns() -> u64 { SensorKit.slept_ns() }
     fn memory() -> Option<Memory> {
         let used: u64 = 0
         let total: u64 = 0

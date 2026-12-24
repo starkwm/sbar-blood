@@ -21,6 +21,12 @@ pub struct App {
     disks: Vec<DiskWatch> = []
     /// What each player last announced, the most recent last.
     players: Vec<Playback> = []
+    weather: Vec<WeatherWatch> = []
+    pomodoro: Option<Pomodoro> = .None
+    /// When the timer next shows another second.
+    pomodoro_due: Option<u64> = .None
+    sound_error: Option<str> = .None
+    asleep: bool = false
     /// When to sample the CPU, memory, disks and throughput next, while an item shows one of them.
     sample_due: Option<u64> = .None
     spaces: Option<skylight.types.SpaceSnapshot> = .None
@@ -168,14 +174,14 @@ pub fn App.close_popups(mut app: App, depth: u64) needs { Bar } {
 }
 
 /// Redraws if any item now looks different.
-pub fn App.update(mut app: App) needs { Bar } {
+pub fn App.update(mut app: App) needs { Bar, std.sys.Clock } {
     let looks = app.current_looks()
     if looks == app.looks { return }
     app.looks = move looks
     app.render()
 }
 
-priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar } {
+priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar, std.sys.Clock } {
     let looks: Vec<Look> = []
     for index in 0..app.config.items.len() {
         let item = app.config.items[index]
@@ -188,13 +194,16 @@ priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar } {
     looks
 }
 
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
 /// What the item shows now, with any time already formatted.
-priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar } {
+priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar, std.sys.Clock } {
     let reading = app.live(item)
     for snapshot in app.snapshots {
         // One taken before there was anything to read is still empty.
         if snapshot.id == item.id && snapshot.reading != .None { reading = snapshot.reading.clone() }
     }
+    if item.kind == .Countdown && reading == .None { return .Time(wall_ms()) }
     if item.kind != .Datetime { return reading }
     .Text(Bar.format_date(DateFormat {
         format: item.format.clone()
@@ -230,6 +239,13 @@ priv fn App.live(app: App, item: Item) -> Reading {
         }
         .Throughput => if app.throughput.has_rates() { .Throughput(app.throughput.interfaces.clone()) } else { .None }
         .Media => .Media(app.players.clone())
+        .Weather => {
+            for watch in app.weather {
+                if watch.reading is .Some(reading) && is_at(item, watch) { return .Weather { reading: reading.clone(), stale: watch.failed } }
+            }
+            .None
+        }
+        .Pomodoro => if app.pomodoro is .Some(timer) { .Pomodoro(timer.clone()) } else { .None }
         _ => .None
     }
 }
@@ -252,7 +268,7 @@ priv fn App.fill_snapshots(mut app: App) {
 }
 
 /// Shows readings that have changed.
-pub fn App.sense(mut app: App) needs { Bar, Sensors } {
+pub fn App.sense(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
     app.read_sensors()
     while Sensors.next_disk() is .Some(report) {
         for watch in mut app.disks {
@@ -267,7 +283,7 @@ pub fn App.sense(mut app: App) needs { Bar, Sensors } {
 }
 
 /// A player that quits does not announce that it stopped.
-pub fn App.application_quit(mut app: App, bundle_id: str) needs { Bar } {
+pub fn App.application_quit(mut app: App, bundle_id: str) needs { Bar, std.sys.Clock } {
     let player = match bundle_id {
         "com.apple.Music" => Player.Music
         "com.spotify.client" => Player.Spotify
@@ -374,9 +390,100 @@ priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
     }
 }
 
+/// Whether the item shows the weather that `watch` follows.
+priv fn is_at(item: Item, watch: WeatherWatch) -> bool {
+    if item.settings is .Weather(settings) { settings.latitude == watch.latitude && settings.longitude == watch.longitude } else { false }
+}
+
+/// Fetches the weather wherever items show it, as often as the most eager one asks. Places already
+/// followed at the same pace carry on.
+priv fn App.start_weather(mut app: App) needs { Shell, std.sys.Clock } {
+    let watches: Vec<WeatherWatch> = []
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index]
+        let .Weather(settings) = item.settings else { continue }
+        if !app.config.is_active(index) { continue }
+        let followed = false
+        for watch in mut watches {
+            if !is_at(item, watch) { continue }
+            followed = true
+            if settings.interval_ns < watch.interval_ns { watch.interval_ns = settings.interval_ns }
+        }
+        if !followed {
+            watches.push(WeatherWatch { latitude: settings.latitude, longitude: settings.longitude, interval_ns: settings.interval_ns })
+        }
+    }
+    for old in app.weather {
+        let kept = false
+        for watch in mut watches {
+            if watch.latitude != old.latitude || watch.longitude != old.longitude { continue }
+            watch.reading = old.reading.clone()
+            watch.failed = old.failed
+            if watch.interval_ns != old.interval_ns { continue }
+            kept = true
+            watch.job = old.job
+            watch.due = old.due
+        }
+        if !kept && old.job != 0 { Shell.cancel(old.job) }
+    }
+    app.weather = move watches
+    for at in 0..app.weather.len() {
+        if app.weather[at].job == 0 && app.weather[at].due.is_none() { app.fetch_weather(at) }
+    }
+}
+
+priv fn App.fetch_weather(mut app: App, at: u64) needs { Shell, std.sys.Clock } {
+    let job = app.next_job()
+    app.weather[at].due = .None
+    app.weather[at].job = job
+    let error = Shell.run(job, app.weather[at].script(), false, WEATHER_TIMEOUT_MS)
+    if error != 0 { app.weather[at].finish(.Exited { code: error, output: "" }, std.sys.Clock.now()) }
+}
+
+/// Keeps the timer going through a new configuration, and drops it once no item shows it.
+priv fn App.start_pomodoro(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
+    let .Some(rules) = app.config.pomodoro else {
+        app.pomodoro = .None
+        app.pomodoro_due = .None
+        app.sound_error = .None
+        return
+    }
+    let timer = app.pomodoro.clone() ?? Pomodoro.new(rules)
+    timer.rules = rules
+    app.pomodoro = .Some(timer)
+    app.check_pomodoro(false)
+}
+
+/// Brings the timer up to date, unless the Mac is about to sleep or asleep.
+priv fn App.check_pomodoro(mut app: App, after_sleep: bool) needs { Bar, Sensors, std.sys.Clock } {
+    app.pomodoro_due = .None
+    let .Some(timer) = app.pomodoro.clone() else { return }
+    if app.asleep { return }
+    let now = std.sys.Clock.now()
+    let ended = timer.reconcile(now + Sensors.slept_ns(), after_sleep)
+    if ended && timer.rules.sound {
+        app.sound_error = if Bar.play_sound() { .None } else { .Some("Could not play pomodoro completion sound.") }
+    }
+    if timer.next_change_ns() is .Some(delay) { app.pomodoro_due = .Some(now + delay) }
+    app.pomodoro = .Some(timer)
+}
+
+/// Applies an operation to the timer, returning why it could not.
+pub fn App.control_pomodoro(mut app: App, operation: str) -> Option<str> needs { Bar, Sensors, std.sys.Clock } {
+    app.check_pomodoro(false)
+    let .Some(timer) = app.pomodoro.clone() else { return .Some("No active pomodoro item.") }
+    timer.control(operation, std.sys.Clock.now() + Sensors.slept_ns())
+    app.pomodoro = .Some(timer)
+    app.check_pomodoro(false)
+    app.update()
+    .None
+}
+
 /// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
-priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, Sensors, std.sys.Clock } {
+priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.start_sensors()
+    app.start_weather()
+    app.start_pomodoro()
     let commands: Vec<CommandRun> = []
     let snapshots: Vec<Snapshot> = []
     let starting: Vec<u64> = []
@@ -424,6 +531,9 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Shell, Se
 /// Whether two items of the same type get their values from the same place.
 priv fn same_source(a: Item, b: Item) -> bool {
     if disk_path(a) != disk_path(b) { return false }
+    if a.settings is .Weather(first) && b.settings is .Weather(second) {
+        return first.latitude == second.latitude && first.longitude == second.longitude
+    }
     let .Command(first) = a.settings else { return true }
     let .Command(second) = b.settings else { return false }
     first.runs_like(second)
@@ -433,7 +543,8 @@ priv fn same_source(a: Item, b: Item) -> bool {
 /// as it does without a refresh policy.
 priv fn holds_value(item: Item) -> bool {
     match item.kind {
-        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Spaces => {}
+        .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Countdown | .Weather | .Pomodoro
+            | .Spaces => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -442,7 +553,7 @@ priv fn holds_value(item: Item) -> bool {
 priv fn App.capture(app: App, item: Item) -> Snapshot needs { std.sys.Clock } {
     Snapshot {
         id: item.id.clone()
-        reading: if item.kind == .Datetime { .Time(std.sys.Clock.wall().ns / 1_000_000) } else { app.live(item) }
+        reading: if item.kind == .Datetime || item.kind == .Countdown { .Time(wall_ms()) } else { app.live(item) }
         due: next_refresh(item)
     }
 }
@@ -460,19 +571,24 @@ priv fn App.item_named(app: App, id: str) -> Option<Item> {
     .None
 }
 
+priv fn App.next_job(mut app: App) -> u32 {
+    app.last_job = if app.last_job == std.u32.MAX { 1 } else { app.last_job + 1 }
+    app.last_job
+}
+
 /// Runs the command at `at` in `commands`, replacing any run still going.
 priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } {
     if app.commands[at].job != 0 { Shell.cancel(app.commands[at].job) }
     let id = app.commands[at].id.clone()
     let .Some(item) = app.item_named(id) else { return }
     let .Command(command) = item.settings else { return }
-    app.last_job = if app.last_job == std.u32.MAX { 1 } else { app.last_job + 1 }
+    let job = app.next_job()
     app.commands[at].due = .None
     app.commands[at].state.status = .Running
     app.commands[at].state.error = ""
-    let error = Shell.run(app.last_job, command.script, command.merge_stderr, command.timeout_ms)
+    let error = Shell.run(job, command.script, command.merge_stderr, command.timeout_ms)
     if error == 0 {
-        app.commands[at].job = app.last_job
+        app.commands[at].job = job
     } else {
         app.commands[at].job = 0
         app.commands[at].state.status = .Failure
@@ -481,8 +597,15 @@ priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
     }
 }
 
-/// Shows the result of a command, and schedules its next run.
+/// Shows the result of a command or a weather request, and schedules its next run.
 pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock } {
+    for at in 0..app.weather.len() {
+        if app.weather[at].job != finished.job { continue }
+        app.weather[at].finish(finished.outcome, std.sys.Clock.now())
+        app.fill_snapshots()
+        app.update()
+        return
+    }
     for at in 0..app.commands.len() {
         if app.commands[at].job != finished.job { continue }
         app.commands[at].job = 0
@@ -498,7 +621,8 @@ pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock }
 
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
-    let next = earliest(app.sample_due, app.spaces_due)
+    let next = earliest(earliest(app.sample_due, app.spaces_due), app.pomodoro_due)
+    for watch in app.weather { next = earliest(next, watch.due) }
     for run in app.commands { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
     let .Some(due) = next else { return .None }
@@ -517,6 +641,10 @@ pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Sp
     let now = std.sys.Clock.now()
     if app.sample_due is .Some(due) && due <= now { app.sample(true) }
     if app.spaces_due is .Some(due) && due <= now { app.check_spaces() }
+    if app.pomodoro_due is .Some(due) && due <= now { app.check_pomodoro(false) }
+    for at in 0..app.weather.len() {
+        if app.weather[at].due is .Some(due) && due <= now { app.fetch_weather(at) }
+    }
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
     }
@@ -551,10 +679,23 @@ priv fn App.answers(app: App, id: str, event: str) -> bool {
     if item.refresh is .Some(refresh) { refresh.event == .Some(event.clone()) } else { false }
 }
 
-/// Stops commands, sampling and reading Spaces while the Mac sleeps.
-pub fn App.suspend(mut app: App) needs { Shell } {
+/// Stops everything that runs on its own while the Mac sleeps. A pomodoro timer keeps counting, but is
+/// not looked at until the Mac wakes.
+pub fn App.suspend(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock } {
+    app.check_pomodoro(false)
+    app.pomodoro_due = .None
+    app.asleep = true
+    app.stop_items()
+}
+
+priv fn App.stop_items(mut app: App) needs { Shell } {
     for run in app.commands {
         if run.job != 0 { Shell.cancel(run.job) }
+    }
+    for watch in mut app.weather {
+        if watch.job != 0 { Shell.cancel(watch.job) }
+        watch.job = 0
+        watch.due = .None
     }
     app.commands.clear()
     app.snapshots.clear()
@@ -566,7 +707,9 @@ pub fn App.suspend(mut app: App) needs { Shell } {
 
 /// Starts every command and snapshot afresh.
 pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock } {
-    app.suspend()
+    app.asleep = false
+    app.check_pomodoro(true)
+    app.stop_items()
     app.start_spaces()
     app.start_items(app.config.clone())
     app.looks = app.current_looks()
@@ -574,7 +717,7 @@ pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spa
 }
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
-pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, std.sys.Env, std.sys.Process } {
+pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
     if generation != app.generation || index >= app.config.items.len() + SECTIONS.len() || depth > app.open.len() { return }
     if depth == 0 && display != app.popup_display { app.close_popups(0) }
     let was_open = depth < app.open.len() && app.open[depth] == index
@@ -583,7 +726,9 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
     let opens = true
     if index < app.config.items.len() {
         let item = app.config.items[index].clone()
-        if item.action is .Some(action) { app.action_error = run_action(action) }
+        if item.click_action() is .Some(action) {
+            app.action_error = if action.kind == .Pomodoro { app.control_pomodoro(action.value) } else { run_action(action) }
+        }
         opens = item.opens_popup()
     }
     if opens && !was_open {
@@ -608,6 +753,14 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
             app.trigger(request.arguments[0])
             ipc.message.ControlResponse.success()
         }
+        "pomodoro" => {
+            if request.arguments.len() != 1 || !is_pomodoro_operation(request.arguments[0]) {
+                return ipc.message.ControlResponse.failure("Expected a pomodoro operation.")
+            }
+            if app.control_pomodoro(request.arguments[0]) is .Some(error) { return ipc.message.ControlResponse.failure(error) }
+            let .Some(timer) = app.pomodoro else { return ipc.message.ControlResponse.success() }
+            ipc.message.ControlResponse.with_value(timer.to_json())
+        }
         "query" => {
             if request.arguments.is_empty() {
                 return ipc.message.ControlResponse.with_value(app.config.source.clone())
@@ -617,6 +770,7 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
                 out.push("configurationPath", .Str { value: app.path.clone() })
                 out.push("configurationError", optional(app.config_error))
                 out.push("actionError", optional(app.action_error))
+                out.push("pomodoroSoundError", optional(app.sound_error))
                 return ipc.message.ControlResponse.with_value(out.finish())
             }
             if request.arguments == ["displays"] {

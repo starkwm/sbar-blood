@@ -1,0 +1,74 @@
+namespace sbar
+
+priv const MINUTE: i64 = 60
+priv const DAY: i64 = 86_400
+
+test "targets are dates, or dates with a time and perhaps an offset" {
+    let base = 20_454 * DAY
+    let good: Vec<(str, i64, Option<i64>)> = [
+        ("2026-01-01", base, .None), ("2026-01-01T09:30", base + 570 * MINUTE, .None), ("2026-01-01T09:30:05", base + 570 * MINUTE + 5, .None),
+        ("2026-01-01T00:00Z", base, .Some(0)), ("2026-01-01T00:00:00+05:30", base, .Some(330 * MINUTE)),
+        ("2026-01-01T00:00-18:00", base, .Some(-1080 * MINUTE)), ("2028-02-29", 21_243 * DAY, .None),
+    ]
+    for (text, seconds, offset) in good {
+        assert parse_target(text) == .Some(CountdownTarget { seconds, offset })
+    }
+    for text in [
+        "", "2026", "2026-02-30", "2027-02-29", "0000-01-01", "2026-1-01", "2026-01-01 09:00", "2026-01-01T", "2026-01-01T9:00",
+        "2026-01-01T24:00", "2026-01-01T09:60", "2026-01-01T09:00:60", "2026-01-01T09:00:", "2026-01-01T09:00+18:01",
+        "2026-01-01T09:00+0530", "2026-01-01T09:00Zulu", "2026-01-01Z", "2026-01-0é",
+    ] {
+        assert parse_target(text) == .None
+    }
+}
+
+/// The look of a countdown to 2026-01-01 in UTC with `seconds` left.
+priv fn with_left(seconds: f64, precision: str, extra: str = "") -> Look needs { Bar } fails { ConfigError } {
+    let countdown = ",\"countdown\":{\"target\":\"2026-01-01T00:00Z\",\"precision\":\"$precision\"$extra}"
+    look("countdown", countdown, .Time(20_454 * DAY * 1000 - (seconds * 1000.0).to_i64()))?
+}
+
+test "a countdown shows its two largest units, rounded up to the precision" {
+    provide { fake.Bar } {
+        let steps: Vec<(f64, str, str)> = [
+            (0.001, "minutes", "1m"), (30.0, "minutes", "1m"), (60.0, "minutes", "1m"), (3_600.0, "minutes", "1h"),
+            (3_599.5, "minutes", "1h"), (12_000.0, "minutes", "3h 20m"), (1_051_200.0, "minutes", "12d 4h"),
+            (86_399.0, "minutes", "1d"), (245.0, "seconds", "4m 05s"), (240.0, "seconds", "4m 00s"), (0.2, "seconds", "1s"),
+            (3_601.0, "seconds", "1h"), (3_601.0, "hours", "2h"), (90_000.0, "days", "2d"), (1.0, "days", "1d"),
+        ]
+        for (seconds, precision, text) in steps { assert with_left(seconds, precision)?.text == text }
+        assert with_left(12_000.0, "minutes")?.label == "Countdown: 3h 20m left"
+    }
+}
+
+test "a countdown passes at its target" {
+    provide { fake.Bar } {
+        let settings = ",\"hideWhenPassed\":true,\"tints\":{\"passed\":\"#111111\"},\"symbols\":{\"upcoming\":\"u\"}"
+        let upcoming = with_left(1.0, "seconds", settings)?
+        assert !upcoming.hidden
+        assert name_of(upcoming) == "u"
+        assert upcoming.tint == .None
+        let passed = with_left(0.0, "seconds", settings)?
+        assert passed.hidden
+        assert passed.text == "Passed"
+        assert name_of(passed) == "checkmark.circle"
+        assert passed.tint == .Some("#111111")
+        let text = ",\"text\":\"{{#passed}}Launched{{/passed}}{{^passed}}{{minutes}}+{{totalSeconds}} to {{target}}{{/passed}}\",\"countdown\":{\"target\":\"2026-01-01\"}"
+        let target: i64 = 20_454 * DAY * 1000
+        assert look("countdown", text, .Time(target - 90_500))?.text == "2+91 to 2026-01-01"
+        assert look("countdown", text, .Time(target))?.text == "Launched"
+    }
+}
+
+test "days are calendar days in the item's time zone" {
+    provide { AppKit, Bar.Live } {
+        // Clocks in London went forward on 29 March 2026.
+        let start = Bar.from_local(20_540 * DAY, "Europe/London")
+        let end = Bar.from_local(20_542 * DAY, "Europe/London")
+        assert start == 20_540 * DAY
+        assert end == 20_542 * DAY - 3600
+        assert Bar.split_time(start * 1000, end * 1000, "Europe/London") == TimeSplit { days: 2 }
+        assert Bar.split_time(start * 1000, end * 1000, "UTC") == TimeSplit { days: 1, hours: 23 }
+        assert Bar.split_time(start * 1000, start * 1000 + 61_500, "") == TimeSplit { minutes: 1, seconds: 1, rest: 1 }
+    }
+}

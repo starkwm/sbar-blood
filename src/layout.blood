@@ -336,7 +336,7 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
         hover_background: own(style.hover_background, "")
         radius: style.corner_radius ?? 0.0
         // As in sbar, a group's children take its clicks.
-        interactive: item.kind != .Group && (item.action.is_some() || item.opens_popup())
+        interactive: item.kind != .Group && (item.click_action().is_some() || item.opens_popup())
         divider: item.kind == .Divider
         group: item.kind == .Group
     })

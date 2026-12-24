@@ -8,6 +8,7 @@ Usage: sbar [start] [--config PATH]
        sbar validate [--config PATH]
        sbar query [--diagnostics | --displays] [--socket PATH]
        sbar trigger EVENT [JSON] [--socket PATH]
+       sbar pomodoro (status | start | pause | resume | toggle | reset | skip) [--socket PATH]
        sbar reload [--socket PATH]
        sbar stop [--socket PATH]
        sbar --version
@@ -33,7 +34,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "trigger", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "trigger", "pomodoro", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
 
@@ -58,6 +59,12 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
             continue
         }
 
+        if command == "pomodoro" && !word.starts_with("-") && operands.is_empty() {
+            if !is_pomodoro_operation(word) { fail UsageError { message: "Unknown pomodoro operation '$word'." } }
+            operands.push(word)
+            continue
+        }
+
         let name = if takes_config { "--config" } else { "--socket" }
         let value = if word == name {
             if at >= arguments.len { fail UsageError { message: "Missing value for '$name'." } }
@@ -73,6 +80,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
     }
 
     if command == "trigger" && operands.is_empty() { fail UsageError { message: "Missing the event to trigger." } }
+    if command == "pomodoro" && operands.is_empty() { fail UsageError { message: "Missing the pomodoro operation." } }
     let payload: Option<std.json.Value> = .None
     if operands.len() == 2 {
         payload = .Some(try { std.json.Value.parse_bytes(std.bytes.of_str(operands[1]))? } catch {

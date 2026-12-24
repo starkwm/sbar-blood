@@ -55,7 +55,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
     provide { fake.Bar } {
         let suffix = "is not supported by sbar-blood yet."
         assert error_of("{\"schemaVersion\":1,\"bar\":{\"position\":\"left\"},\"items\":{}}") == "bar.position: A side bar $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"weather\"}") == "items.left[0].type: The item type 'weather' $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"calendar\"}") == "items.left[0].type: The item type 'calendar' $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"plugin\":{}}") == "items.left[0].plugin: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
@@ -178,5 +178,42 @@ test "decode checks memory, disk, throughput and media settings" {
         assert settings_error("throughput", "\"showUnits\":true").contains("was removed")
         assert settings_error("media", "\"source\":\"radio\"") == "items.left[0].media.source: Unexpected value 'radio'."
         assert settings_error("media", "\"separator\":\"-\"").contains("was removed")
+    }
+}
+
+test "decode checks countdown, weather and pomodoro settings" {
+    provide { fake.Bar } {
+        assert item_error("{\"id\":\"a\",\"type\":\"countdown\"}") == "items.left[0].countdown: A countdown target is required."
+        assert settings_error("countdown", "\"target\":\"2027-02-30\"").contains("Expected an ISO 8601 date")
+        assert settings_error("countdown", "\"target\":\"2027-01-01\",\"tints\":{\"late\":\"#111111\"}")
+            == "items.left[0].countdown.tints.late: Unknown countdown status."
+        assert item_error("{\"id\":\"a\",\"type\":\"countdown\",\"timeZone\":\"Europe/London\",\"countdown\":{\"target\":\"2027-01-01\"}}") == "ok"
+
+        assert item_error("{\"id\":\"a\",\"type\":\"weather\"}") == "items.left[0].weather: Weather coordinates are required."
+        assert settings_error("weather", "\"latitude\":1") == "items.left[0].weather.longitude: Required value is missing."
+        assert settings_error("weather", "\"latitude\":91,\"longitude\":0").starts_with("items.left[0].weather.latitude: Must be between")
+        assert settings_error("weather", "\"latitude\":1,\"longitude\":0,\"pollInterval\":59").starts_with("items.left[0].weather.pollInterval:")
+        assert settings_error("weather", "\"latitude\":1,\"longitude\":0,\"symbols\":{\"sunny\":\"x\"}")
+            == "items.left[0].weather.symbols.sunny: Unknown weather symbol key."
+
+        assert settings_error("pomodoro", "\"focusMinutes\":0") == "items.left[0].pomodoro.focusMinutes: Must be between 1 and 180."
+        assert settings_error("pomodoro", "\"tints\":{\"idle\":\"#111111\"}") == "items.left[0].pomodoro.tints.idle: Unknown pomodoro tint."
+        for operation in ["status", "stop"] {
+            let action = "{\"kind\":\"pomodoro\",\"value\":\"$operation\"}"
+            assert item_error("{\"id\":\"a\",\"type\":\"text\",\"primaryAction\":$action}")
+                == "items.left[0].primaryAction.value: Expected start, pause, resume, toggle, reset, or skip."
+        }
+    }
+}
+
+test "active pomodoro items share their settings, and must agree" {
+    provide { fake.Bar } {
+        let first = "{\"id\":\"a\",\"type\":\"pomodoro\",\"pomodoro\":{\"focusMinutes\":50}}"
+        let other = "{\"id\":\"b\",\"type\":\"pomodoro\",\"pomodoro\":{\"focusMinutes\":20,\"sound\":true}"
+        assert item_error("$first,$other}") == "pomodoro.focusMinutes: Conflicting values in items 'a' and 'b'."
+        assert item_error("$first,$other,\"enabled\":false}") == "ok"
+        let agreeing = "$first,{\"id\":\"b\",\"type\":\"pomodoro\",\"pomodoro\":{\"sound\":true}}"
+        let config = Configuration.decode(std.bytes.of_str("{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[$agreeing]}}"))?
+        assert config.pomodoro == .Some(PomodoroRules { timing: PomodoroTiming { focus_minutes: 50 }, sound: true })
     }
 }

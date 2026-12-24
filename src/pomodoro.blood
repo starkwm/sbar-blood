@@ -1,0 +1,205 @@
+/// The pomodoro timer that every `pomodoro` item shares, and how each shows it.
+namespace sbar
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Focus, ShortBreak, LongBreak }
+
+@derive(Copy, Eq, Show)
+pub enum TimerStatus { Ready, Running, Paused }
+
+@derive(Copy, Eq, Show)
+pub struct PomodoroTiming {
+    pub focus_minutes: u64 = 25
+    pub short_break_minutes: u64 = 5
+    pub long_break_minutes: u64 = 15
+    pub cycles_before_long_break: u64 = 4
+}
+
+/// What the active items ask for between them.
+@derive(Copy, Eq, Show)
+pub struct PomodoroRules {
+    pub timing: PomodoroTiming = PomodoroTiming {}
+    pub auto_start: bool = false
+    pub sound: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Pomodoro {
+    pub phase: Phase = .Focus
+    pub status: TimerStatus = .Ready
+    /// As of the last `reconcile` or `control`.
+    pub remaining_ns: u64
+    /// Focus sessions completed in this cycle.
+    pub completed: u64 = 0
+    /// The timing in use. New timing in `rules` waits for a reset.
+    pub timing: PomodoroTiming
+    pub rules: PomodoroRules
+    /// When the phase ends, while running.
+    deadline: u64 = 0
+}
+
+/// Whether `control` accepts `name`. `status` changes nothing.
+pub fn is_pomodoro_operation(name: str) -> bool {
+    match name {
+        "status" | "start" | "pause" | "resume" | "toggle" | "reset" | "skip" => true
+        _ => false
+    }
+}
+
+pub fn Pomodoro.new(rules: PomodoroRules) -> Pomodoro {
+    Pomodoro { remaining_ns: phase_ns(rules.timing, .Focus), timing: rules.timing, rules }
+}
+
+priv fn phase_ns(timing: PomodoroTiming, phase: Phase) -> u64 {
+    let minutes = match phase {
+        .Focus => timing.focus_minutes
+        .ShortBreak => timing.short_break_minutes
+        .LongBreak => timing.long_break_minutes
+    }
+    minutes * 60 * SECOND_NS
+}
+
+/// Brings a running timer up to `now`, which must keep counting while the Mac sleeps. Returns whether
+/// its phase ended. A phase that ended during sleep leaves the next one waiting.
+pub fn Pomodoro.reconcile(mut timer: Pomodoro, now: u64, after_sleep: bool) -> bool {
+    if timer.status != .Running { return false }
+    if now < timer.deadline {
+        timer.remaining_ns = timer.deadline - now
+        return false
+    }
+    timer.advance(true)
+    if timer.rules.auto_start && !after_sleep { timer.start(now) }
+    true
+}
+
+/// Applies an operation to a timer that is up to date.
+pub fn Pomodoro.control(mut timer: Pomodoro, operation: str, now: u64) {
+    let running = timer.status == .Running
+    match operation {
+        "start" => if timer.status == .Ready { timer.start(now) }
+        "resume" => if timer.status == .Paused { timer.start(now) }
+        "pause" => if running { timer.status = .Paused }
+        "toggle" => if running { timer.status = .Paused } else { timer.start(now) }
+        "reset" => { timer = Pomodoro.new(timer.rules) }
+        "skip" => timer.advance(false)
+        _ => {}
+    }
+}
+
+priv fn Pomodoro.start(mut timer: Pomodoro, now: u64) {
+    timer.status = .Running
+    timer.deadline = now + timer.remaining_ns
+}
+
+priv fn Pomodoro.advance(mut timer: Pomodoro, completed: bool) {
+    match timer.phase {
+        .Focus => {
+            if completed { timer.completed += 1 }
+            timer.phase = if timer.completed >= timer.timing.cycles_before_long_break { .LongBreak } else { .ShortBreak }
+        }
+        .ShortBreak => { timer.phase = .Focus }
+        .LongBreak => {
+            timer.completed = 0
+            timer.phase = .Focus
+        }
+    }
+    timer.status = .Ready
+    timer.remaining_ns = phase_ns(timer.timing, timer.phase)
+}
+
+/// How long until a running timer shows another second.
+pub fn Pomodoro.next_change_ns(timer: Pomodoro) -> Option<u64> {
+    if timer.status != .Running { return .None }
+    let part = timer.remaining_ns % SECOND_NS
+    .Some(if part == 0 { SECOND_NS } else { part })
+}
+
+priv fn Pomodoro.remaining_seconds(timer: Pomodoro) -> u64 { (timer.remaining_ns + SECOND_NS - 1) / SECOND_NS }
+priv fn Pomodoro.duration_seconds(timer: Pomodoro) -> u64 { phase_ns(timer.timing, timer.phase) / SECOND_NS }
+
+/// How much of the phase is over, in percent.
+priv fn Pomodoro.progress(timer: Pomodoro) -> u64 {
+    let duration = phase_ns(timer.timing, timer.phase)
+    (duration - timer.remaining_ns) * 100 / duration
+}
+
+/// The phase's name in settings, its label and its standard symbol.
+priv fn describe_phase(phase: Phase) -> (str, str, str) {
+    match phase {
+        .Focus => ("focus", "Focus", "timer")
+        .ShortBreak => ("shortBreak", "Short break", "cup.and.saucer")
+        .LongBreak => ("longBreak", "Long break", "moon.zzz")
+    }
+}
+
+priv fn status_name(status: TimerStatus) -> str {
+    match status {
+        .Ready => "ready"
+        .Running => "running"
+        .Paused => "paused"
+    }
+}
+
+fn present_pomodoro(item: Item, settings: PomodoroSettings, timer: Pomodoro, mut fields: Vec<Field>) -> Look {
+    let (phase, name, standard) = describe_phase(timer.phase)
+    let status = status_name(timer.status)
+    let seconds = timer.remaining_seconds()
+    let clock = "${two_digits((seconds / 60).to_i64())}:${two_digits((seconds % 60).to_i64())}"
+    fields.push(Field { name: "phase", value: phase })
+    fields.push(Field { name: "phaseLabel", value: name.clone() })
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(Field { name: "remaining", value: clock.clone() })
+    fields.push(Field { name: "remainingSeconds", value: "$seconds" })
+    fields.push(Field { name: "durationSeconds", value: "${timer.duration_seconds()}" })
+    fields.push(Field { name: "progress", value: "${timer.progress()}" })
+    fields.push(Field { name: "completedSessions", value: "${timer.completed}" })
+    fields.push(Field { name: "cyclesBeforeLongBreak", value: "${timer.timing.cycles_before_long_break}" })
+
+    let appearance = match timer.phase {
+        .Focus => settings.focus.clone()
+        .ShortBreak => settings.short_break.clone()
+        .LongBreak => settings.long_break.clone()
+    }
+    let paused = timer.status == .Paused
+    if paused && settings.paused.symbol.is_some() { appearance.symbol = settings.paused.symbol.clone() }
+    if paused && settings.paused.tint.is_some() { appearance.tint = settings.paused.tint.clone() }
+    let left = "${seconds / 60} minutes ${seconds % 60} seconds remaining"
+    let sessions = "${timer.completed} of ${timer.timing.cycles_before_long_break} focus sessions completed"
+    Look {
+        text: match timer.status {
+            .Ready => "$name $clock · Ready"
+            .Running => "$name $clock"
+            .Paused => "$name $clock · Paused"
+        }
+        label: "Pomodoro, $name, $status, $left, $sessions"
+        symbol: pick(item, settings.show_symbol, appearance.symbol, if paused { "pause.circle" } else { standard })
+        tint: appearance.tint.clone()
+    }
+}
+
+/// The timer as `sbar pomodoro` reports it.
+pub fn Pomodoro.to_json(timer: Pomodoro) -> std.json.Value {
+    let (phase, _, _) = describe_phase(timer.phase)
+    let out = std.json.object()
+    out.push("phase", .Str { value: phase })
+    out.push("status", .Str { value: status_name(timer.status) })
+    out.push("remainingSeconds", std.json.Value.from_u64(timer.remaining_seconds()))
+    out.push("durationSeconds", std.json.Value.from_u64(timer.duration_seconds()))
+    out.push("progress", std.json.Value.from_u64(timer.progress()))
+    out.push("completedSessions", std.json.Value.from_u64(timer.completed))
+    out.push("activeTiming", timing_to_json(timer.timing))
+    out.push("configuredTiming", timing_to_json(timer.rules.timing))
+    out.push("resetRequired", .Bool { value: timer.timing != timer.rules.timing })
+    out.push("autoStart", .Bool { value: timer.rules.auto_start })
+    out.push("sound", .Bool { value: timer.rules.sound })
+    out.finish()
+}
+
+priv fn timing_to_json(timing: PomodoroTiming) -> std.json.Value {
+    let out = std.json.object()
+    out.push("focusMinutes", std.json.Value.from_u64(timing.focus_minutes))
+    out.push("shortBreakMinutes", std.json.Value.from_u64(timing.short_break_minutes))
+    out.push("longBreakMinutes", std.json.Value.from_u64(timing.long_break_minutes))
+    out.push("cyclesBeforeLongBreak", std.json.Value.from_u64(timing.cycles_before_long_break))
+    out.finish()
+}

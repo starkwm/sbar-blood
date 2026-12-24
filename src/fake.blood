@@ -11,6 +11,7 @@ pub service Control {
     /// The open popovers, outermost first.
     fn popups() -> Vec<sbar.Popup>
     fn opened() -> Vec<str>
+    fn sounds() -> u64
     fn is_running() -> bool
 }
 
@@ -22,6 +23,7 @@ priv struct State {
     renders: u64 = 0
     popups: Vec<sbar.Popup> = []
     opened: Vec<str> = []
+    sounds: u64 = 0
     running: bool = false
 }
 
@@ -75,6 +77,22 @@ pub layer Bar: sbar.Bar, Control {
         state.with_mutex { mut s => s.date.clone() }
     }
     fn is_time_zone(name: str) -> bool { name == "Europe/London" }
+    // Every zone is UTC.
+    fn from_local(seconds: i64, _time_zone: str) -> i64 { seconds }
+    fn split_time(from_ms: i64, to_ms: i64, _time_zone: str) -> sbar.TimeSplit {
+        let left = to_ms - from_ms
+        sbar.TimeSplit {
+            days: left / 86_400_000
+            hours: left / 3_600_000 % 24
+            minutes: left / 60_000 % 60
+            seconds: left / 1000 % 60
+            rest: left % 1000
+        }
+    }
+    fn play_sound() -> bool {
+        state.with_mutex { mut s => s.sounds += 1 }
+        true
+    }
     fn format_bytes(count: u64, memory: bool) -> str { "$count ${if memory { "MEM" } else { "B" }}" }
     fn expand_path(path: str) -> str { if path == "~" { "/Users/me" } else { path.clone() } }
     fn open_url(url: str) -> bool {
@@ -90,6 +108,7 @@ pub layer Bar: sbar.Bar, Control {
     fn panels() -> Vec<sbar.Panel> { state.with_mutex { mut s => s.panels.clone() } }
     fn popups() -> Vec<sbar.Popup> { state.with_mutex { mut s => s.popups.clone() } }
     fn renders() -> u64 { state.with_mutex { mut s => s.renders } }
+    fn sounds() -> u64 { state.with_mutex { mut s => s.sounds } }
     fn opened() -> Vec<str> { state.with_mutex { mut s => s.opened.clone() } }
     fn is_running() -> bool { state.with_mutex { mut s => s.running } }
 }
@@ -146,6 +165,8 @@ pub service SensorControl {
     /// Adds to the CPU counters.
     fn spend_cpu(busy: u32, idle: u32)
     fn fail_cpu()
+    /// Adds to the time spent asleep.
+    fn sleep(ns: u64)
     fn set_memory(memory: Option<sbar.Memory>)
     fn set_interfaces(interfaces: Vec<sbar.InterfaceBytes>)
     /// The paths being checked, which stay so until `finish_disk`.
@@ -161,6 +182,7 @@ priv struct SensorState {
     network: Option<sbar.Connection> = .None
     // Close enough to the end that tests cross it.
     cpu: Option<sbar.CpuTicks> = .Some(sbar.CpuTicks { busy: 4_294_967_290, idle: 0 })
+    slept_ns: u64 = 0
     memory: Option<sbar.Memory> = .Some(sbar.Memory { used: 1, total: 4 })
     interfaces: Vec<sbar.InterfaceBytes> = []
     checking: Vec<str> = []
@@ -179,6 +201,7 @@ pub layer Sensors: sbar.Sensors, SensorControl {
     fn volume() -> sbar.Volume { state.with_mutex { mut s => s.volume } }
     fn network() -> Option<sbar.Connection> { state.with_mutex { mut s => s.network } }
     fn cpu() -> Option<sbar.CpuTicks> { state.with_mutex { mut s => s.cpu } }
+    fn slept_ns() -> u64 { state.with_mutex { mut s => s.slept_ns } }
     fn memory() -> Option<sbar.Memory> { state.with_mutex { mut s => s.memory } }
     fn interfaces() -> Option<Vec<sbar.InterfaceBytes>> { state.with_mutex { mut s => .Some(s.interfaces.clone()) } }
     fn check_disk(path: str) {
@@ -208,6 +231,7 @@ pub layer Sensors: sbar.Sensors, SensorControl {
         }
     }
     fn fail_cpu() { state.with_mutex { mut s => s.cpu = .None } }
+    fn sleep(ns: u64) { state.with_mutex { mut s => s.slept_ns += ns } }
     fn set_memory(memory: Option<sbar.Memory>) { state.with_mutex { mut s => s.memory = memory } }
     fn set_interfaces(interfaces: Vec<sbar.InterfaceBytes>) { state.with_mutex { mut s => s.interfaces = interfaces.clone() } }
     fn checking() -> Vec<str> { state.with_mutex { mut s => s.checking.clone() } }

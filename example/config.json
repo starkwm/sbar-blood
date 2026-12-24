@@ -41,6 +41,45 @@
           { "id": "battery", "type": "battery" }
         ]
       },
+      {
+        "id": "today",
+        "type": "popup",
+        "text": "Today",
+        "symbol": "sun.max",
+        "children": [
+          {
+            "id": "weather",
+            "type": "weather",
+            "text": "{{#available}}{{temperature}}{{temperatureUnit}} · {{condition}}{{#stale}} *{{/stale}}{{/available}}{{^available}}{{value}}{{/available}}",
+            "weather": { "latitude": 51.5074, "longitude": -0.1278 }
+          },
+          {
+            "id": "new-year",
+            "type": "countdown",
+            "text": "{{#passed}}Happy new year{{/passed}}{{^passed}}{{value}} to 2030{{/passed}}",
+            "countdown": { "target": "2030-01-01" }
+          },
+          {
+            "id": "timer",
+            "type": "pomodoro",
+            "pomodoro": { "tints": { "focus": "#F9E2AF", "shortBreak": "#A6E3A1", "longBreak": "#89B4FA", "paused": "#FAB387" } }
+          },
+          {
+            "id": "timer-skip",
+            "type": "text",
+            "text": "Skip phase",
+            "symbol": "forward.end",
+            "primaryAction": { "kind": "pomodoro", "value": "skip" }
+          },
+          {
+            "id": "timer-reset",
+            "type": "text",
+            "text": "Reset cycle",
+            "symbol": "arrow.counterclockwise",
+            "primaryAction": { "kind": "pomodoro", "value": "reset" }
+          }
+        ]
+      },
       { "id": "app", "type": "frontApplication", "style": { "fontWeight": "semibold" } }
     ],
     "center": [

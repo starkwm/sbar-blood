@@ -16,13 +16,13 @@ pub enum Position { Top, Bottom }
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Spaces }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
-pub enum ActionKind { Command, Url, Application }
+pub enum ActionKind { Command, Url, Application, Pomodoro }
 
 @derive(Eq, Show)
 pub struct Action { pub kind: ActionKind, pub value: str }
@@ -157,6 +157,50 @@ pub struct MediaSettings {
     pub show_symbol: bool = true
 }
 
+@derive(Eq, Show)
+pub struct CountdownSettings {
+    pub target: CountdownTarget
+    /// `target` as written.
+    pub target_text: str
+    /// The smallest unit shown, from 0 for days to 3 for seconds.
+    pub unit: u64 = 2
+    pub upcoming: Appearance = Appearance {}
+    pub passed: Appearance = Appearance {}
+    pub hide_when_passed: bool = false
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct WeatherSymbol { pub name: str, pub symbol: Symbol }
+
+@derive(Eq, Show)
+pub struct WeatherSettings {
+    pub latitude: f64
+    pub longitude: f64
+    pub interval_ns: u64
+    pub fahrenheit: bool = false
+    pub wind_unit: str = "kmh"
+    pub symbols: Vec<WeatherSymbol> = []
+    pub show_symbol: bool = true
+}
+
+/// The timer is shared, so what an item leaves out can come from another.
+@derive(Eq, Show)
+pub struct PomodoroSettings {
+    pub focus_minutes: Option<i64> = .None
+    pub short_break_minutes: Option<i64> = .None
+    pub long_break_minutes: Option<i64> = .None
+    pub cycles_before_long_break: Option<i64> = .None
+    pub auto_start: Option<bool> = .None
+    pub sound: Option<bool> = .None
+    pub focus: Appearance = Appearance {}
+    pub short_break: Appearance = Appearance {}
+    pub long_break: Appearance = Appearance {}
+    /// Comes before the phase's own.
+    pub paused: Appearance = Appearance {}
+    pub show_symbol: bool = true
+}
+
 /// What a Space is called instead of its number.
 @derive(Eq, Show)
 pub enum SpaceName { Number, Text(str), Symbol(Symbol) }
@@ -188,6 +232,9 @@ pub enum Settings {
     Disk(DiskSettings)
     Throughput(ThroughputSettings)
     Media(MediaSettings)
+    Countdown(CountdownSettings)
+    Weather(WeatherSettings)
+    Pomodoro(PomodoroSettings)
     Spaces(SpacesSettings)
 }
 
@@ -265,12 +312,20 @@ pub struct Configuration {
     pub theme: Theme
     /// Left, then center, then right, each item followed by its children.
     pub items: Vec<Item>
+    /// Set when an active item shows the timer.
+    pub pomodoro: Option<PomodoroRules> = .None
     /// The JSON it came from, for `query`.
     pub source: std.json.Value
 }
 
 /// Whether a click opens a popover. A group's children take its clicks, so it never does.
 pub fn Item.opens_popup(item: Item) -> bool { item.kind == .Popup || (item.popup.is_some() && item.kind != .Group) }
+
+/// What a click does, apart from opening a popover.
+pub fn Item.click_action(item: Item) -> Option<Action> {
+    if item.action.is_some() || item.kind != .Pomodoro || item.popup.is_some() { return item.action.clone() }
+    .Some(Action { kind: .Pomodoro, value: "toggle" })
+}
 
 /// Whether the item and everything it is nested in are enabled.
 pub fn Configuration.is_active(config: Configuration, index: u64) -> bool {
@@ -313,7 +368,48 @@ pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { C
     decode_items(sections, "left", "items.left", .Left, .None, 0, mut items)?
     decode_items(sections, "center", "items.center", .Center, .None, 0, mut items)?
     decode_items(sections, "right", "items.right", .Right, .None, 0, mut items)?
-    Configuration { bar, theme, items, source: root }
+    let config = Configuration { bar, theme, items, source: root }
+    config.pomodoro = config.pomodoro_rules()?
+    config
+}
+
+/// Combines the timer settings of the active items, which must agree.
+priv fn Configuration.pomodoro_rules(config: Configuration) -> Option<PomodoroRules> fails { ConfigError } {
+    let ids: Vec<str> = []
+    let found: Vec<PomodoroSettings> = []
+    for i in 0..config.items.len() {
+        if config.items[i].settings is .Pomodoro(settings) && config.is_active(i) {
+            ids.push(config.items[i].id.clone())
+            found.push(settings.clone())
+        }
+    }
+    if found.is_empty() { return .None }
+    .Some(PomodoroRules {
+        timing: PomodoroTiming {
+            focus_minutes: (agreed("focusMinutes", ids, [each.focus_minutes for each in found])? ?? 25).to_u64()
+            short_break_minutes: (agreed("shortBreakMinutes", ids, [each.short_break_minutes for each in found])? ?? 5).to_u64()
+            long_break_minutes: (agreed("longBreakMinutes", ids, [each.long_break_minutes for each in found])? ?? 15).to_u64()
+            cycles_before_long_break: (agreed("cyclesBeforeLongBreak", ids, [each.cycles_before_long_break for each in found])? ?? 4).to_u64()
+        }
+        auto_start: agreed("autoStart", ids, [each.auto_start for each in found])? ?? false
+        sound: agreed("sound", ids, [each.sound for each in found])? ?? false
+    })
+}
+
+/// The value of the setting `name` that the items `ids` share.
+priv fn agreed<T: Copy + Eq>(name: str, ids: Vec<str>, values: Vec<Option<T>>) -> Option<T> fails { ConfigError } {
+    let first: Option<u64> = .None
+    for i in 0..values.len() {
+        if values[i].is_none() { continue }
+        let .Some(at) = first else {
+            first = .Some(i)
+            continue
+        }
+        if values[at] != values[i] {
+            fail invalid("pomodoro.$name", "Conflicting values in items '${ids[at]}' and '${ids[i]}'.")
+        }
+    }
+    if first is .Some(at) { values[at].clone() } else { .None }
 }
 
 priv fn decode_bar(value: std.json.Value) -> BarSettings fails { ConfigError } {
@@ -463,14 +559,17 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "disk" => ItemType.Disk
         "throughput" => ItemType.Throughput
         "media" => ItemType.Media
+        "countdown" => ItemType.Countdown
+        "weather" => ItemType.Weather
+        "pomodoro" => ItemType.Pomodoro
         "spaces" => ItemType.Spaces
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
         "secondaryAction", "plugin",
         "frontApplication", "yabai", "aerospace",
-        "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal", "countdown",
-        "microphone", "weather", "reminders", "calendar", "pomodoro", "mail", "agentActivity", "vpn",
+        "bluetooth", "audioDevice", "privacy", "inputSource", "keepAwake", "thermal",
+        "microphone", "reminders", "calendar", "mail", "agentActivity", "vpn",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -483,7 +582,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         }
         text = .Some(Template.parse(source, kind, "$path.text")?)
     }
-    for key in ["command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "spaces"] {
+    for key in ["command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather", "pomodoro", "spaces"] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
     if kind != .Group {
@@ -493,7 +592,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     }
     let time_zone = string(value, path, "timeZone")?
     if time_zone is .Some(zone) {
-        if kind != .Datetime { fail invalid(path, "Widget settings must match the item type.") }
+        if kind != .Datetime && kind != .Countdown { fail invalid(path, "Widget settings must match the item type.") }
         if !Bar.is_time_zone(zone) {
             fail invalid("$path.timeZone", "Expected a time zone identifier such as Europe/London.")
         }
@@ -637,7 +736,25 @@ priv fn Looks.levels(looks: Looks, key: str, count: u64, reason: str) -> Vec<Sym
     symbols
 }
 
-/// Reads the block named after the item's type. Only commands need one.
+/// Refuses symbols for anything but `states`.
+priv fn Looks.check_symbols(looks: Looks, states: Vec<str>, reason: str) fails { ConfigError } {
+    let .Object { keys, .. } = looks.symbols else { return }
+    for i in 0..keys.len() {
+        let name = keys[i].clone()
+        if !states.contains(name) && name != "font" && name != "size" { fail invalid("${looks.path}.symbols.$name", reason) }
+    }
+}
+
+/// Refuses tints for anything but `states`.
+priv fn Looks.check_tints(looks: Looks, states: Vec<str>, reason: str) fails { ConfigError } {
+    let .Object { keys, .. } = looks.tints else { return }
+    for i in 0..keys.len() {
+        let name = keys[i].clone()
+        if !states.contains(name) { fail invalid("${looks.path}.tints.$name", reason) }
+    }
+}
+
+/// Reads the block named after the item's type.
 priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) -> Settings needs { Bar } fails { ConfigError } {
     let (key, removed): (str, Vec<str>) = match kind {
         .Command => ("command", ["showValue"])
@@ -649,12 +766,22 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Disk => ("disk", ["format", "showLabel", "showValue"])
         .Throughput => ("throughput", ["showDownload", "showUpload", "showValue", "showUnits"])
         .Media => ("media", ["separator", "showTitle", "showArtist"])
+        .Countdown => ("countdown", [])
+        .Weather => ("weather", [])
+        .Pomodoro => ("pomodoro", [])
         .Spaces => ("spaces", ["format", "labels", "showValue"])
         _ => return .None
     }
     let path = "$item_path.$key"
     let found = child(item, key)
-    if found.is_none() && kind == .Command { fail invalid(path, "Command settings are required.") }
+    if found.is_none() {
+        match kind {
+            .Command => fail invalid(path, "Command settings are required.")
+            .Countdown => fail invalid(path, "A countdown target is required.")
+            .Weather => fail invalid(path, "Weather coordinates are required.")
+            _ => {}
+        }
+    }
     // Reading any key of a null finds nothing, which gives the defaults.
     let value = found ?? std.json.Value.Null
     if !value.is_null() { require_object(value, path)? }
@@ -670,6 +797,9 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Disk => .Disk(decode_disk(value, path)?)
         .Throughput => .Throughput(decode_throughput(value, path)?)
         .Media => .Media(decode_media(value, path)?)
+        .Countdown => .Countdown(decode_countdown(value, path)?)
+        .Weather => .Weather(decode_weather_settings(value, path)?)
+        .Pomodoro => .Pomodoro(decode_pomodoro(value, path)?)
         .Spaces => .Spaces(decode_spaces(value, path)?)
         _ => .Command(decode_command(value, path)?)
     }
@@ -703,20 +833,8 @@ priv fn decode_volume(value: std.json.Value, path: str) -> VolumeSettings fails 
 priv fn decode_network(value: std.json.Value, path: str) -> NetworkSettings fails { ConfigError } {
     let looks = decode_looks(value, path)?
     let states: Vec<str> = ["wifi", "ethernet", "cellular", "other", "offline"]
-    if looks.symbols is .Object { keys, .. } {
-        for i in 0..keys.len() {
-            let name = keys[i].clone()
-            if !states.contains(name) && name != "font" && name != "size" {
-                fail invalid("$path.symbols.$name", "Unknown network symbol key.")
-            }
-        }
-    }
-    if looks.tints is .Object { keys, .. } {
-        for i in 0..keys.len() {
-            let name = keys[i].clone()
-            if !states.contains(name) { fail invalid("$path.tints.$name", "Unknown network connection type.") }
-        }
-    }
+    looks.check_symbols(states, "Unknown network symbol key.")?
+    looks.check_tints(states, "Unknown network connection type.")?
     NetworkSettings {
         interface: match choice(value, path, "interface", ["wifi", "ethernet", "cellular", "other", "offline"])? {
             .Some("wifi") => .Some(Connection.Wifi)
@@ -829,6 +947,75 @@ priv fn decode_media(value: std.json.Value, path: str) -> MediaSettings fails { 
     }
 }
 
+priv fn decode_countdown(value: std.json.Value, path: str) -> CountdownSettings fails { ConfigError } {
+    let .Some(text) = string(value, path, "target")? else { fail invalid("$path.target", "Required value is missing.") }
+    let .Some(target) = parse_target(text) else {
+        fail invalid("$path.target", "Expected an ISO 8601 date such as 2027-01-01 or 2027-01-01T09:00.")
+    }
+    let looks = decode_looks(value, path)?
+    looks.check_symbols(["upcoming", "passed"], "Unknown countdown symbol key.")?
+    looks.check_tints(["upcoming", "passed"], "Unknown countdown status.")?
+    CountdownSettings {
+        target
+        target_text: text
+        unit: match choice(value, path, "precision", ["days", "hours", "minutes", "seconds"])? ?? "minutes" {
+            "days" => 0
+            "hours" => 1
+            "minutes" => 2
+            _ => 3
+        }
+        upcoming: looks.appearance("upcoming")?
+        passed: looks.appearance("passed")?
+        hide_when_passed: boolean(value, path, "hideWhenPassed")? ?? false
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_weather_settings(value: std.json.Value, path: str) -> WeatherSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let names = weather_symbol_names()
+    looks.check_symbols(names, "Unknown weather symbol key.")?
+    let symbols: Vec<WeatherSymbol> = []
+    for name in names {
+        if looks.symbol(name)? is .Some(symbol) { symbols.push(WeatherSymbol { name: name.clone(), symbol: symbol.clone() }) }
+    }
+    let .Some(latitude) = within(value, path, "latitude", -90.0, 90.0)? else {
+        fail invalid("$path.latitude", "Required value is missing.")
+    }
+    let .Some(longitude) = within(value, path, "longitude", -180.0, 180.0)? else {
+        fail invalid("$path.longitude", "Required value is missing.")
+    }
+    WeatherSettings {
+        latitude
+        longitude
+        interval_ns: ((within(value, path, "pollInterval", 60.0, 86400.0)? ?? 900.0) * 1.0e9).to_u64()
+        fahrenheit: choice(value, path, "temperatureUnit", ["celsius", "fahrenheit"])? == .Some("fahrenheit")
+        wind_unit: choice(value, path, "windSpeedUnit", ["kmh", "mph", "ms", "kn"])? ?? "kmh"
+        symbols
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_pomodoro(value: std.json.Value, path: str) -> PomodoroSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    let states: Vec<str> = ["focus", "shortBreak", "longBreak", "paused"]
+    looks.check_symbols(states, "Unknown pomodoro symbol key.")?
+    looks.check_tints(states, "Unknown pomodoro tint.")?
+    PomodoroSettings {
+        focus_minutes: whole(value, path, "focusMinutes", 1, 180)?
+        short_break_minutes: whole(value, path, "shortBreakMinutes", 1, 180)?
+        long_break_minutes: whole(value, path, "longBreakMinutes", 1, 180)?
+        cycles_before_long_break: whole(value, path, "cyclesBeforeLongBreak", 1, 12)?
+        auto_start: boolean(value, path, "autoStart")?
+        sound: boolean(value, path, "sound")?
+        focus: looks.appearance("focus")?
+        short_break: looks.appearance("shortBreak")?
+        long_break: looks.appearance("longBreak")?
+        paused: looks.appearance("paused")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
 priv fn decode_spaces(value: std.json.Value, path: str) -> SpacesSettings fails { ConfigError } {
     let looks = decode_looks(value, path)?
     let names: Vec<SpaceName> = []
@@ -866,11 +1053,15 @@ priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fa
         .Some("command") => ActionKind.Command
         .Some("url") => ActionKind.Url
         .Some("application") => ActionKind.Application
+        .Some("pomodoro") => ActionKind.Pomodoro
         .Some(other) => fail unsupported("$path.kind", "The action '$other'")
         .None => fail invalid("$path.kind", "Required value is missing.")
     }
     let .Some(text) = string(value, path, "value")? else {
         fail invalid("$path.value", "Required value is missing.")
+    }
+    if kind == .Pomodoro && (text == "status" || !is_pomodoro_operation(text)) {
+        fail invalid("$path.value", "Expected start, pause, resume, toggle, reset, or skip.")
     }
     .Some(Action { kind, value: text })
 }
@@ -918,7 +1109,7 @@ priv fn number(value: std.json.Value, path: str, key: str) -> Option<f64> fails 
     .Some(parsed)
 }
 
-priv fn within(value: std.json.Value, path: str, key: str, min: f64, max: f64) -> Option<f64> fails { ConfigError } {
+fn within(value: std.json.Value, path: str, key: str, min: f64, max: f64) -> Option<f64> fails { ConfigError } {
     let found = number(value, path, key)?
     if found is .Some(n) && (n < min || n > max) {
         fail invalid(join_path(path, key), "Must be between $min and $max.")
@@ -927,7 +1118,7 @@ priv fn within(value: std.json.Value, path: str, key: str, min: f64, max: f64) -
 }
 
 /// A whole number.
-priv fn whole(value: std.json.Value, path: str, key: str, min: i64, max: i64) -> Option<i64> fails { ConfigError } {
+fn whole(value: std.json.Value, path: str, key: str, min: i64, max: i64) -> Option<i64> fails { ConfigError } {
     let .Some(found) = number(value, path, key)? else { return .None }
     if std.f64.trunc(found) != found || found < min.to_f64() || found > max.to_f64() {
         fail invalid(join_path(path, key), "Must be between $min and $max.")

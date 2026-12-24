@@ -770,6 +770,47 @@ int64_t sbar_expand_path(const uint8_t *bytes, size_t length, uint8_t *out, size
     }
 }
 
+static NSCalendar *calendarIn(NSTimeZone *zone) {
+    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    calendar.timeZone = zone;
+    return calendar;
+}
+
+static NSTimeZone *zoneNamed(const uint8_t *bytes, size_t length) {
+    return (length ? [NSTimeZone timeZoneWithName:string(bytes, length)] : nil) ?: NSTimeZone.localTimeZone;
+}
+
+/// Turns seconds since 1970 on a clock in the zone into seconds since 1970 in UTC.
+int64_t sbar_from_local(int64_t seconds, const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSDateComponents *clock = [calendarIn([NSTimeZone timeZoneForSecondsFromGMT:0])
+            components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour
+                | NSCalendarUnitMinute | NSCalendarUnitSecond
+              fromDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
+        NSDate *date = [calendarIn(zoneNamed(bytes, length)) dateFromComponents:clock];
+        return date ? (int64_t)date.timeIntervalSince1970 : seconds;
+    }
+}
+
+/// Matches `TimeSplit` in bar.blood.
+typedef struct { int64_t days, hours, minutes, seconds, rest; } TimeSplit;
+
+void sbar_split_time(int64_t from, int64_t to, const uint8_t *bytes, size_t length, TimeSplit *split) {
+    @autoreleasepool {
+        NSDateComponents *parts = [calendarIn(zoneNamed(bytes, length))
+            components:NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond
+                | NSCalendarUnitNanosecond
+              fromDate:[NSDate dateWithTimeIntervalSince1970:from / 1000.0]
+                toDate:[NSDate dateWithTimeIntervalSince1970:to / 1000.0]
+               options:0];
+        *split = (TimeSplit){parts.day, parts.hour, parts.minute, parts.second, parts.nanosecond > 0};
+    }
+}
+
+int32_t sbar_play_sound(void) {
+    @autoreleasepool { return [[NSSound soundNamed:@"Glass"] play]; }
+}
+
 int32_t sbar_open_url(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         NSURL *url = [NSURL URLWithString:string(bytes, length)];

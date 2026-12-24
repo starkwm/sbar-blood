@@ -16,6 +16,8 @@ pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env, std.s
             if Bar.open_application(expand(action.value)) { .None } else { .Some("Application not found.") }
         }
         .Command => run_command(action.value)
+        // The app runs these itself.
+        .Pomodoro => .None
     }
 }
 

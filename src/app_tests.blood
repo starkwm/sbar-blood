@@ -528,3 +528,131 @@ test "media follows its players until they quit, and is watched only while shown
         assert fake.SensorControl.watched() == Watched {}
     }
 }
+
+test "a countdown follows the clock, unless it holds its value" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let settings = "\"type\":\"countdown\",\"countdown\":{\"target\":\"1970-01-01T00:00:10\",\"precision\":\"seconds\"}"
+        write_items("{\"id\":\"a\",$settings},{\"id\":\"m\",$settings,\"refresh\":{\"mode\":\"manual\"}}")?
+        let app = start("")?
+        assert labels() == ["Countdown: 10s left", "Countdown: 10s left"]
+        advance(3 * SECOND)
+        app.update()
+        assert labels() == ["Countdown: 7s left", "Countdown: 10s left"]
+        advance(7 * SECOND)
+        app.trigger("m")
+        assert labels() == ["Countdown passed", "Countdown passed"]
+    }
+}
+
+priv fn weather_item(id: str, latitude: str, interval: u64) -> str {
+    "{\"id\":\"$id\",\"type\":\"weather\",\"weather\":{\"latitude\":$latitude,\"longitude\":0,\"pollInterval\":$interval}}"
+}
+
+/// Ends the oldest running job with a clear day at `temperature`, or a failure.
+priv fn answer(mut app: App, temperature: Option<str>) needs { Bar, Shell, fake.ShellControl, std.sys.Clock } {
+    let script = fake.ShellControl.running()[0].script.clone()
+    let outcome = if temperature is .Some(value) {
+        Outcome.Exited { code: 0, output: weather_answer("\"temperature_2m\":$value,\"weather_code\":0,\"is_day\":1") }
+    } else {
+        Outcome.Exited { code: 22, output: "" }
+    }
+    fake.ShellControl.finish(script, outcome)
+    while Shell.next() is .Some(finished) { app.finish(finished) }
+}
+
+test "items at the same place share a request, at the shortest interval" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("${weather_item("a", "1.5", 900)},${weather_item("b", "1.5", 600)}")?
+        let app = start("")?
+        assert scripts().len() == 1
+        assert scripts()[0].contains("latitude=1.5&longitude=0")
+        answer(mut app, .Some("20"))
+        assert labels() == ["Clear sky, 20°C, weather data by Open-Meteo", "Clear sky, 20°C, weather data by Open-Meteo"]
+        assert app.next_due_ns() == .Some(600 * SECOND_NS)
+
+        // Neither a change of looks nor another place disturbs it.
+        write_items("${weather_item("a", "1.5", 600)},${weather_item("c", "2", 900)}")?
+        app.reload()
+        assert scripts().len() == 1
+        assert scripts()[0].contains("latitude=2.0&")
+        write_items(weather_item("a", "1.5", 600))?
+        app.reload()
+        assert scripts().is_empty()
+        assert app.next_due_ns() == .Some(600 * SECOND_NS)
+    }
+}
+
+test "a failed request keeps the last reading, and is soon tried again" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items(weather_item("a", "1.5", 900))?
+        let app = start("")?
+        answer(mut app, .None)
+        assert labels() == ["Weather unavailable"]
+        assert app.next_due_ns() == .Some(60 * SECOND_NS)
+        advance(60 * SECOND)
+        app.run_due()
+        answer(mut app, .Some("20"))
+        assert app.next_due_ns() == .Some(900 * SECOND_NS)
+        app.suspend()
+        app.resume()
+        answer(mut app, .None)
+        assert labels() == ["Clear sky, 20°C, stale, weather data by Open-Meteo"]
+        app.suspend()
+        assert app.next_due_ns() == .None
+    }
+}
+
+priv fn timer_text() -> str needs { fake.Control } { fake.Control.panels()[0].items[0].content.text.clone() }
+
+test "a click runs the timer, which counts through sleep and reloads" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let item = "{\"id\":\"p\",\"type\":\"pomodoro\",\"pomodoro\":{\"focusMinutes\":1,\"sound\":true,\"autoStart\":true}}"
+        write_items(item)?
+        let app = start("")?
+        assert timer_text() == "Focus 01:00 · Ready"
+        assert app.next_due_ns() == .None
+        assert fake.Control.panels()[0].items[0].interactive
+        app.click(1, 0, 0, app.generation)
+        assert timer_text() == "Focus 01:00"
+        assert app.next_due_ns() == .Some(SECOND_NS)
+        advance(SECOND + SECOND / 2)
+        app.run_due()
+        assert timer_text() == "Focus 00:59"
+        assert app.next_due_ns() == .Some(SECOND_NS / 2)
+
+        app.suspend()
+        assert app.next_due_ns() == .None
+        fake.SensorControl.sleep(20 * SECOND_NS)
+        app.resume()
+        assert timer_text() == "Focus 00:39"
+        write_items("$item,{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert timer_text() == "Focus 00:39"
+        assert fake.Control.sounds() == 0
+        app.suspend()
+        fake.SensorControl.sleep(3600 * SECOND_NS)
+        app.resume()
+        assert timer_text() == "Short break 05:00 · Ready"
+        assert fake.Control.sounds() == 1
+    }
+}
+
+test "the timer answers requests and other items' actions while an item shows it" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let skip = "{\"id\":\"s\",\"type\":\"text\",\"text\":\"Skip\",\"primaryAction\":{\"kind\":\"pomodoro\",\"value\":\"skip\"}}"
+        write_items("{\"id\":\"p\",\"type\":\"pomodoro\"},$skip")?
+        let app = start("")?
+        app.click(1, 0, 1, app.generation)
+        assert timer_text() == "Short break 05:00 · Ready"
+        let started = app.dispatch(ipc.message.ControlRequest { command: "pomodoro", arguments: ["start"] })
+        assert started.ok
+        assert timer_text() == "Short break 05:00"
+        assert !app.dispatch(ipc.message.ControlRequest { command: "pomodoro", arguments: ["stop"] }).ok
+
+        write_items(skip)?
+        app.reload()
+        let missing = app.dispatch(ipc.message.ControlRequest { command: "pomodoro", arguments: ["status"] })
+        assert missing.error == .Some("No active pomodoro item.")
+        assert app.next_due_ns() == .None
+    }
+}
