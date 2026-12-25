@@ -919,3 +919,19 @@ test "an application's icon changes with its name, when shown" {
             == [("", 3), ("Mail", 1), ("Notes", 0), ("Notes", 0)]
     }
 }
+
+test "query fills in defaults and leaves out nulls, without changing the configuration" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("""
+{"id": "g", "type": "group", "enabled": false, "style": null, "children": [{"id": "s", "type": "spaces", "priority": 2, "spaces": {"names": [null, "b"]}}]}
+""")?
+        let app = start("")?
+        let source = app.config.source.clone()
+        let answer = app.dispatch(ipc.message.ControlRequest { command: "query" }).value ?? std.json.Value.Null
+        let bar = child(answer, "bar") ?? std.json.Value.Null
+        assert child(bar, "position") == .Some(.Str { value: "top" })
+        assert std.json.encode(child(bar, "height")) == "32"
+        assert std.json.encode(child(answer, "items")) == "{\"left\":[{\"id\":\"g\",\"type\":\"group\",\"enabled\":false,\"children\":[{\"id\":\"s\",\"type\":\"spaces\",\"priority\":2,\"spaces\":{\"names\":[null,\"b\"]},\"enabled\":true,\"symbolPosition\":\"left\"}],\"symbolPosition\":\"left\",\"priority\":0}],\"center\":[],\"right\":[]}"
+        assert app.config.source == source
+    }
+}

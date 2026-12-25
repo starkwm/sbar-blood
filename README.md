@@ -73,7 +73,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 
 - The overflow button uses the theme's item colors.
 - In a side bar, an item wider than its section is narrowed to fit instead of being cut off at both sides.
-- `query` returns the configuration as written, without filling in defaults.
+- `query` also returns settings that sbar does not know, which sbar leaves out.
 - A `cpu`, `throughput`, `calendar`, `reminders` or `mail` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A `calendar` item changes as soon as an event starts or ends, instead of within a minute.
 - `agents report` and `agents dismiss` answer without the list of sessions, which `agents list` gives. At most 1024 sessions are kept, instead of 4096.

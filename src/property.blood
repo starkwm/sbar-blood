@@ -1,4 +1,4 @@
-/// Changes a property of an item in a configuration's JSON, for `sbar set`.
+/// Works on a configuration's JSON, for `sbar set` and `sbar query`.
 namespace sbar
 
 /// Returns `source` with the item's property set to `value`, or left out when that is null.
@@ -49,4 +49,63 @@ priv fn replace(object: std.json.Value, key: str, value: std.json.Value) -> std.
     }
     if !written { out.push(key, value) }
     out.finish()
+}
+
+/// Returns `source` as `sbar query` gives it: with the settings that have a fixed default filled in, and
+/// without those that are null.
+pub fn with_defaults(source: std.json.Value) -> std.json.Value {
+    let bar = child(source, "bar") ?? std.json.object().finish()
+    bar = fill(bar, "position", .Str { value: "top" })
+    bar = fill(bar, "height", number_value(32))
+    bar = fill(bar, "width", number_value(32))
+    bar = fill(bar, "extendToTopEdge", .Bool { value: false })
+    bar = fill(bar, "displays", .Str { value: "all" })
+
+    let sections = child(source, "items") ?? std.json.object().finish()
+    for section in ["left", "center", "right"] {
+        let empty: Vec<std.json.Value> = []
+        sections = fill(sections, section, .List { items: empty.items })
+        sections = fill_items(sections, section)
+    }
+    // Editors use this. It is not a setting.
+    let settings = replace(source, "$$schema", .Null)
+    without_nulls(replace(replace(settings, "bar", bar), "items", sections))
+}
+
+priv fn number_value(value: i64) -> std.json.Value { .Number { value: std.json.Number { text: "$value" } } }
+
+/// Fills in the defaults of the items in the list at `key`, and of their children.
+priv fn fill_items(owner: std.json.Value, key: str) -> std.json.Value {
+    let .Some(.List { items }) = child(owner, key) else { return owner.clone() }
+    let filled: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let item = fill(items[i], "enabled", .Bool { value: true })
+        item = fill(item, "symbolPosition", .Str { value: "left" })
+        item = fill(item, "priority", number_value(0))
+        filled.push(fill_items(item, "children"))
+    }
+    replace(owner, key, .List { items: filled.items })
+}
+
+/// Returns `object` with `key` set to `value`, unless it has a value of its own.
+priv fn fill(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    if child(object, key).is_some() { object.clone() } else { replace(object, key, value) }
+}
+
+/// A null in a list stays, since it holds a place.
+priv fn without_nulls(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                if !values[i].is_null() { out.push(keys[i], without_nulls(values[i])) }
+            }
+            out.finish()
+        }
+        .List { items } => {
+            let kept: Vec<std.json.Value> = [without_nulls(items[i]) for i in 0..items.len()]
+            .List { items: kept.items }
+        }
+        _ => value.clone()
+    }
 }

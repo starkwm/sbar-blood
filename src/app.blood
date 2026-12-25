@@ -1429,7 +1429,7 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
         "agents" => app.control_agents(request.arguments, request.value)
         "query" => {
             if request.arguments.is_empty() {
-                return ipc.message.ControlResponse.with_value(app.config.source.clone())
+                return ipc.message.ControlResponse.with_value(with_defaults(app.config.source))
             }
             if request.arguments == ["diagnostics"] {
                 let out = std.json.object()
