@@ -182,6 +182,8 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
         if !line.is_empty() { width = width.max(Bar.measure(Content { text: line.clone() }).width.min(POPUP_MAX_WIDTH)) }
     }
     for row in mut rows {
+        // A popover's items are in a column.
+        if config.items[row.index].kind == .Spacer { row.size = Size { width: 0.0, height: 8.0 } }
         row.width = row.width.min(POPUP_MAX_WIDTH)
         width = width.max(row.width)
     }
@@ -195,6 +197,8 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
     let y: f64 = 0.0
     for row in mut rows {
         if y > 0.0 { y += POPUP_SPACING }
+        if config.items[row.index].kind == .Group && stretches(config, row, false) { row.width = width }
+        fill_group(config, false, mut row)
         let height = row.height()
         add_nodes(config, row, 0.0, y + height / 2.0, height, mut nodes)
         y += height
@@ -362,6 +366,56 @@ priv fn shrink(config: Configuration, available: f64, spacing: f64, mut placed: 
     }
 }
 
+/// Whether the item takes up leftover space along the bar: a spacer, or a group with one inside.
+priv fn stretches(config: Configuration, entry: Placed, side: bool) -> bool {
+    if !side && entry.style.width.is_some() { return false }
+    config.items[entry.index].kind == .Spacer || any_stretches(config, entry.children, side)
+}
+
+priv fn any_stretches(config: Configuration, placed: Vec<Placed>, side: bool) -> bool {
+    for entry in placed {
+        if stretches(config, entry, side) { return true }
+    }
+    false
+}
+
+/// Lengthens the items that stretch until all take up `available`. As in SwiftUI those end up equally long,
+/// except for any whose content needs more than that.
+priv fn share_out(config: Configuration, available: f64, spacing: f64, side: bool, mut placed: Vec<Placed>) {
+    let left = available - total_length(placed, spacing, side)
+    let growing: Vec<u64> = []
+    for i in 0..placed.len() {
+        if !stretches(config, placed[i], side) { continue }
+        growing.push(i)
+        left += placed[i].length(side)
+    }
+    let share: f64 = 0.0
+    while !growing.is_empty() {
+        share = left / growing.len().to_f64()
+        let long: Option<u64> = .None
+        for i in growing {
+            if placed[i].length(side) > share { long = .Some(i) }
+        }
+        let .Some(at) = long else { break }
+        left -= placed[at].length(side)
+        growing.retain { i => i != at }
+    }
+    for i in growing {
+        if side { placed[i].size.height = share - (placed[i].style.vertical_padding ?? 0.0) * 2.0 } else { placed[i].width = share }
+    }
+    for entry in mut placed { fill_group(config, side, mut entry) }
+}
+
+/// Lengthens a group's children to its own length, if any of them stretches.
+priv fn fill_group(config: Configuration, side: bool, mut group: Placed) {
+    if group.children.is_empty() { return }
+    if !side && any_stretches(config, group.children, false) {
+        group.size.width = group.size.width.max(group.width - (group.style.horizontal_padding ?? 0.0) * 2.0)
+    }
+    let length = if side { group.size.height } else { group.size.width }
+    share_out(config, length, config.items[group.index].item_spacing, side, mut group.children)
+}
+
 /// Places one section's items in `area`, along a side bar or across any other, and draws the section
 /// around them. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
 priv fn place_section(
@@ -400,22 +454,18 @@ priv fn place_section(
     if placed.is_empty() && !overflowing { return }
     if !side { shrink(config, room, spacing, mut placed) }
 
+    share_out(config, room, spacing, side, mut placed)
     let spare = at_least_zero(room - total_length(placed, spacing, side))
-    let spacers: f64 = 0.0
-    for entry in placed {
-        if config.items[entry.index].kind == .Spacer { spacers += 1.0 }
-    }
     let first = nodes.len()
-    let at = (if side { inner.y } else { inner.x }) + if spacers > 0.0 { 0.0 } else { spare * align }
+    let at = (if side { inner.y } else { inner.x }) + spare * align
     for entry in placed {
-        let extra = if config.items[entry.index].kind == .Spacer { spare / spacers } else { 0.0 }
         if side {
             let height = entry.height()
             add_nodes(config, entry, inner.x + (inner.width - entry.width) / 2.0, std.f64.round(at) + height / 2.0, height, mut nodes)
         } else {
             add_nodes(config, entry, at, inner.y + inner.height / 2.0, inner.height, mut nodes)
         }
-        at += entry.length(side) + extra + spacing
+        at += entry.length(side) + spacing
     }
     if overflowing {
         let width = if side { inner.width.min(OVERFLOW) } else { OVERFLOW }
@@ -429,7 +479,7 @@ priv fn place_section(
     }
 
     let frame = area
-    if spacers == 0.0 {
+    if !any_stretches(config, placed, side) {
         // The items' own frames, since each is rounded to whole points.
         let start = std.f64.INFINITY
         let end: f64 = 0.0

@@ -79,7 +79,6 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - At most 1024 agent sessions are kept, instead of 4096, so that a list of them fits in a response. If one still does not fit, `agents list` fails, while `agents report` and `agents dismiss` answer without it.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`.
 - While a right-click menu is open, a changed configuration file or front application waits until it closes. The rest of the bar keeps updating.
-- A `spacer` inside a `group` keeps its minimum width.
 
 ## Development
 

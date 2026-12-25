@@ -224,3 +224,57 @@ test "nested groups inherit child styles, and an empty group is hidden" {
         assert panel.items[2].tint == "#111111"
     }
 }
+
+/// Where nodes start along the bar, and how long they are.
+priv fn spans(nodes: Vec<Node>, side: bool = false) -> Vec<(f64, f64)> {
+    [if side { (node.frame.y, node.frame.height) } else { (node.frame.x, node.frame.width) } for node in nodes]
+}
+
+/// A group with a spacer between its two texts, and further keys.
+priv fn stretching(id: str, extra: str = "") -> str {
+    let ends = ["{\"id\":\"$id-$end\",\"type\":\"text\",\"text\":\"ab\"}" for end in ["a", "b"]]
+    "{\"id\":\"$id\",\"type\":\"group\",\"itemSpacing\":4,\"children\":[${ends[0]},{\"id\":\"$id-s\",\"type\":\"spacer\"},${ends[1]}]$extra}"
+}
+
+test "a group with a spacer inside shares the leftover width" {
+    provide { fake.Bar } {
+        // The section has 500 points. These all match SwiftUI's own layout.
+        let screen = Bar.screens()[0].clone()
+        let text = "{\"id\":\"t\",\"type\":\"text\",\"text\":\"ab\"}"
+        let spacer = "{\"id\":\"s\",\"type\":\"spacer\"}"
+        let shared = panel_of("{\"left\":[$spacer,${stretching("g")},$text]}", screen, "{\"horizontalPadding\":0,\"itemSpacing\":10}")?
+        assert spans(shared.items) == [(240.0, 230.0), (240.0, 20.0), (450.0, 20.0), (480.0, 20.0)]
+        // One that needs more than its share leaves less to the others.
+        let wide = panel_of("{\"left\":[${stretching("g", ",\"style\":{\"minWidth\":400}")},${stretching("h")}]}", screen, "{\"horizontalPadding\":0,\"itemSpacing\":10}")?
+        assert spans(wide.items) == [(0.0, 400.0), (0.0, 20.0), (380.0, 20.0), (410.0, 90.0), (410.0, 20.0), (480.0, 20.0)]
+        // A set width stays.
+        let fixed = ",\"style\":{\"width\":100,\"horizontalPadding\":10}"
+        let set = panel_of("{\"left\":[${stretching("g", fixed)},{\"id\":\"s\",\"type\":\"spacer\",\"style\":{\"width\":30}},$text]}", screen, "{\"horizontalPadding\":0,\"itemSpacing\":10}")?
+        assert spans(set.items) == [(0.0, 100.0), (10.0, 20.0), (70.0, 20.0), (150.0, 20.0)]
+        let nested = panel_of("{\"left\":[{\"id\":\"o\",\"type\":\"group\",\"itemSpacing\":0,\"children\":[${stretching("g")},$text]}]}", screen)?
+        assert spans(nested.items) == [(0.0, 500.0), (0.0, 480.0), (0.0, 20.0), (460.0, 20.0), (480.0, 20.0)]
+    }
+}
+
+test "a group with a spacer inside stretches down a side bar" {
+    provide { fake.Bar } {
+        let text = "{\"id\":\"t\",\"type\":\"text\",\"text\":\"ab\"}"
+        let panel = panel_of("{\"left\":[${stretching("g")},$text]}", Bar.screens()[0].clone(), "{\"itemSpacing\":10}", "{\"position\":\"left\"}")?
+        let length = panel.regions[0].frame.height
+        assert spans(panel.items, true) == [(0.0, length - 26.0), (0.0, 16.0), (length - 42.0, 16.0), (length - 16.0, 16.0)]
+    }
+}
+
+test "a group with a spacer inside reaches across its popover" {
+    provide { fake.Bar } {
+        let spacer = "{\"id\":\"s\",\"type\":\"spacer\"}"
+        let popup = "{\"id\":\"p\",\"type\":\"popup\",\"popup\":\"aaaaaaaaaaaaaaaaaaaa\",\"children\":[${stretching("g")},$spacer,${stretching("h", ",\"style\":{\"width\":60}")}]}"
+        let json = "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[$popup]}}"
+        let config = Configuration.decode(std.bytes.of_str(json))?
+        let shown = layout_popup(config, 0, [], [present(item, .None) for item in config.items], "")
+        assert shown.width == 200.0
+        assert spans(shown.items) == [(0.0, 200.0), (0.0, 20.0), (180.0, 20.0), (0.0, 60.0), (0.0, 20.0), (40.0, 20.0)]
+        // The spacer in the column is 8 points high.
+        assert shown.items[3].frame.y == 40.0
+    }
+}
