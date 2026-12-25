@@ -49,6 +49,7 @@ pub layer Bar: sbar.Bar, Control {
             (try s.events.remove(0)).ok()
         }
     }
+    fn serve_menus(_app: u64, _socket: u64, _signals: i32) {}
     fn screens() -> Vec<sbar.Screen> { state.with_mutex { mut s => s.screens.clone() } }
     fn measure(content: sbar.Content) -> sbar.Size {
         let symbol = if content.symbol.is_empty() && content.icon == 0 { 0.0 } else { 16.0 }
@@ -116,6 +117,36 @@ pub layer Bar: sbar.Bar, Control {
     fn sounds() -> u64 { state.with_mutex { mut s => s.sounds } }
     fn opened() -> Vec<str> { state.with_mutex { mut s => s.opened.clone() } }
     fn is_running() -> bool { state.with_mutex { mut s => s.running } }
+}
+
+/// The control port over the in-memory bus.
+pub layer ControlPort: sbar.ControlPort needs { ipc.service.ControlSocket } {
+    fn open(config: ipc.server.Config) -> u64 fails { ipc.Error } {
+        match (move std.hot.try_box_new<ipc.service.Socket>(ipc.service.ControlSocket.open(config)?)) {
+            .Ok(socket) => socket
+            .Err(socket) => {
+                ipc.service.ControlSocket.close(move socket)
+                fail ipc.Error.InvalidConfig { message: "Could not hold the control socket." }
+            }
+        }
+    }
+    fn poll_fd(_socket: u64) -> Option<i32> { .None }
+    fn next_deadline_ns(_socket: u64) -> Option<u64> { .None }
+    fn is_running(socket: u64) -> bool {
+        std.hot.with_box_mut<ipc.service.Socket, bool>(socket) { mut s => ipc.service.ControlSocket.is_running(s) }
+    }
+    fn poll(socket: u64) -> Vec<ipc.server.Event> fails { ipc.Error } {
+        let bus = std.hot.box_take<ipc.service.Socket>(socket)
+        defer std.hot.box_put<ipc.service.Socket>(socket, move bus)
+        ipc.service.ControlSocket.poll(bus, .Some(0))?
+    }
+    fn reply(socket: u64, id: ipc.server.RequestId, reply: ipc.server.Reply<ipc.message.ControlResponse>) {
+        std.hot.with_box_mut<ipc.service.Socket, ()>(socket) { mut s => ipc.service.ControlSocket.reply(s, id, reply) }
+    }
+    fn publish(socket: u64, response: ipc.message.ControlResponse) {
+        std.hot.with_box_mut<ipc.service.Socket, ()>(socket) { mut s => ipc.service.ControlSocket.publish(s, response) }
+    }
+    fn close(socket: u64) { ipc.service.ControlSocket.close(std.hot.box_into_inner<ipc.service.Socket>(socket)) }
 }
 
 /// A shell whose scripts end only when a test says so.

@@ -4,10 +4,11 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5, EVENT_SPACES = 6,
-    EVENT_MENU = 7 };
+    EVENT_MENU = 7, EVENT_MENU_OPEN = 8, EVENT_MENU_CLOSED = 9 };
 
 /// Matches `Packet` in bar.blood.
 typedef struct { uint32_t kind, display, depth, index, generation, entry; } Packet;
@@ -18,6 +19,13 @@ static CFRunLoopObserverRef observer;
 static id screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor, mouseMonitor;
 /// The open popovers; the one at position 0 has depth 1.
 static NSMutableArray<NSPopover *> *popovers;
+
+/// What `sbar_serve_menus` was given.
+static struct {
+    int32_t (*turn)(uint64_t app, uint64_t socket, int32_t newSecond);
+    uint64_t app, socket;
+    int32_t signals;
+} menus = {.signals = -1};
 
 static void post(Packet packet) {
     while (write(ends[1], &packet, sizeof packet) < 0 && errno == EINTR) {}
@@ -384,7 +392,13 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
     else [self miss];
 }
 
-/// Returns once the menu closes. The app does nothing else meanwhile.
+static BOOL isReadable(int fd) {
+    struct pollfd waiting = {.fd = fd, .events = POLLIN};
+    return fd >= 0 && poll(&waiting, 1, 0) > 0;
+}
+
+/// Returns once the menu closes. The menu's own loop keeps the main one from running meanwhile, so a timer
+/// takes the main loop's turns.
 - (void)showMenu:(NSDictionary *)item at:(NSPoint)point {
     NSMenu *menu = [NSMenu new];
     menu.autoenablesItems = NO;
@@ -395,7 +409,22 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
         line.enabled = [entry[@"enabled"] boolValue];
         line.representedObject = @[ item[@"index"], self.panel[@"generation"] ];
     }
+    // A turn may close the popover that this is in.
+    __attribute__((objc_precise_lifetime, unused)) SbarView *kept = self;
+    NSWindow *window = self.window;
+    __block time_t second = time(NULL);
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *each) {
+        time_t now = time(NULL);
+        BOOL stays = !menus.turn || menus.turn(menus.app, menus.socket, now != second);
+        second = now;
+        if (!stays || !window.visible || isReadable(menus.signals)) [menu cancelTracking];
+    }];
+    post((Packet){.kind = EVENT_MENU_OPEN, .index = [item[@"index"] unsignedIntValue],
+                  .generation = [self.panel[@"generation"] unsignedIntValue]});
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSEventTrackingRunLoopMode];
     [menu popUpMenuPositioningItem:nil atLocation:point inView:self];
+    [timer invalidate];
+    post((Packet){.kind = EVENT_MENU_CLOSED});
     // The menu took any mouse movement.
     [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
 }
@@ -744,6 +773,13 @@ void sbar_stop(void) {
         close(ends[1]);
         ends[0] = ends[1] = -1;
     }
+}
+
+void sbar_serve_menus(int32_t (*turn)(uint64_t, uint64_t, int32_t), uint64_t app, uint64_t socket, int32_t signals) {
+    menus.turn = turn;
+    menus.app = app;
+    menus.socket = socket;
+    menus.signals = signals;
 }
 
 /// Reads one event. Its kind is 0 when none is waiting.

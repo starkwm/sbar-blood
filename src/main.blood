@@ -2,13 +2,13 @@
 namespace sbar
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, macos.Live, skylight.Live, configuration.Live, ipc.Live, AppKit, Bar.Live, Spawner, Shell.Live, SensorKit, Sensors.Live, Adapters } {
+    provide { std.sys.Host, macos.Live, skylight.Live, configuration.Live, ipc.posix.Posix, ControlPort.Live, AppKit, Bar.Live, Spawner, Shell.Live, SensorKit, Sensors.Live, Adapters } {
         run(std.os.args())
     }
 }
 
 pub fn run(arguments: [str]) -> u8 needs {
-    Bar, Shell, Sensors, Adapters, skylight.spaces.Spaces, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
+    Bar, Shell, Sensors, Adapters, skylight.spaces.Spaces, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ControlPort,
     std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock,
     std.sys.Unix, std.sys.Net, std.sys.Poll,
 } {

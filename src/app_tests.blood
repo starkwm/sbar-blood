@@ -858,6 +858,28 @@ priv fn usable() -> Vec<str> needs { fake.Control } {
     [entry.title.clone() for entry in fake.Control.panels()[0].items[1].menu if entry.enabled]
 }
 
+/// Opens the item's menu, then chooses from it.
+priv fn choose_from(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
+    app.open_menu(index, generation)
+    app.choose(index, entry, generation)
+}
+
+test "a menu does what it offered when it opened, whatever its item has become" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
+        write_items("{\"id\": \"t\", \"type\": \"text\", \"text\": \"t\", \"secondaryAction\": {\"kind\": \"command\", \"value\": \"old\"}}")?
+        let app = start("")?
+        let opened = app.generation
+        app.open_menu(0, opened)
+        write_items("{\"id\": \"u\", \"type\": \"text\", \"text\": \"u\"}")?
+        app.reload()
+        app.choose(0, 0, opened)
+        assert scripts() == ["old"]
+        // The menu is gone once something was chosen.
+        app.choose(0, 0, opened)
+        assert scripts() == ["old"]
+    }
+}
+
 test "a right-click offers the item's controls and its secondary action" {
     provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("""
@@ -866,19 +888,19 @@ test "a right-click offers the item's controls and its secondary action" {
 """)?
         let app = start("")?
         assert usable() == ["Start", "Skip phase", "Reset cycle", "Run secondary action"]
-        app.choose(2, 0, app.generation)
+        choose_from(mut app, 2, 0, app.generation)
         // The menu follows the timer, though the item holds its value.
         assert usable() == ["Pause", "Skip phase", "Reset cycle", "Run secondary action"]
 
-        app.choose(2, 5, app.generation - 1)
-        app.choose(2, 6, app.generation)
+        choose_from(mut app, 2, 5, app.generation - 1)
+        choose_from(mut app, 2, 6, app.generation)
         assert fake.Control.opened().is_empty()
-        app.choose(2, 5, app.generation)
+        choose_from(mut app, 2, 5, app.generation)
         assert fake.Control.opened() == ["https://a.example"]
 
         app.click(1, 0, 0, app.generation)
         assert [entry.title.clone() for entry in fake.Control.popups()[0].items[0].menu] == ["Run secondary action"]
-        app.choose(1, 0, app.generation)
+        choose_from(mut app, 1, 0, app.generation)
         assert fake.Control.popups()[0].error == "Invalid URL action."
     }
 }

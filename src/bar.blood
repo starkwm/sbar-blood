@@ -171,6 +171,9 @@ pub enum BarEvent {
     Clicked { display: u32, depth: u64, index: u64, generation: u32 }
     /// A click that hit no item. Popovers deeper than `depth` should close.
     Missed { depth: u64 }
+    /// The item's right-click menu opened.
+    MenuOpened { index: u64, generation: u32 }
+    MenuClosed
     /// The entry of the item's `menu` that was chosen, by position.
     Chosen { index: u64, entry: u64, generation: u32 }
     ScreensChanged
@@ -185,6 +188,9 @@ pub service Bar {
     /// Starts AppKit and returns a descriptor that is readable while events wait.
     fn start() -> Option<i32>
     fn next_event() -> Option<BarEvent>
+    /// Takes the loop's turns while a menu is open, when macOS runs a loop of its own. They work on what
+    /// `app` and `socket` hold. The menu closes once `signals` is readable.
+    fn serve_menus(app: u64, socket: u64, signals: i32)
     /// The primary screen is first.
     fn screens() -> Vec<Screen>
     fn measure(content: Content) -> Size
@@ -225,6 +231,9 @@ pub extern service AppKit {
     fn start() -> i32 = "sbar_start"
     fn stop() = "sbar_stop"
     fn read(mut packet: Packet) = "sbar_read"
+    fn serve_menus(turn: std.ffi.CFn<fn(u64, u64, i32) -> i32>, app: u64, socket: u64, signals: i32) = "sbar_serve_menus"
+    @c_symbol("sbar_menu_turn")
+    fn menu_turn() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>
     fn screens(mut out: [u8]) -> i64 = "sbar_screens"
     fn measure(content: [u8], mut width: f64, mut height: f64) = "sbar_measure"
     fn render(panel: [u8]) = "sbar_render"
@@ -274,9 +283,12 @@ pub layer Bar.Live: Bar needs { AppKit } {
             5 => .Some(.Woke)
             6 => .Some(.SpacesChanged)
             7 => .Some(.Chosen { index: packet.index.to_u64(), entry: packet.entry.to_u64(), generation: packet.generation })
+            8 => .Some(.MenuOpened { index: packet.index.to_u64(), generation: packet.generation })
+            9 => .Some(.MenuClosed)
             _ => .None
         }
     }
+    fn serve_menus(app: u64, socket: u64, signals: i32) { AppKit.serve_menus(AppKit.menu_turn(), app, socket, signals) }
     fn screens() -> Vec<Screen> {
         let out = buffer()
         let count = AppKit.screens(mut out.items.slice_mut(0, OUTPUT_BYTES))

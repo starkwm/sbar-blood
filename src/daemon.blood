@@ -14,17 +14,17 @@ pub struct DaemonError { pub message: str }
 
 /// Runs the bar until `stop`, SIGINT or SIGTERM.
 pub fn run_daemon(path: str) needs {
-    Bar, Shell, Sensors, skylight.spaces.Spaces, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
+    Bar, Shell, Sensors, skylight.spaces.Spaces, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ControlPort,
     std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock,
 } fails { DaemonError } {
     // Taking the socket first means a second bar exits before it draws anything.
     let socket = try {
-        ipc.service.ControlSocket.open(ipc.server.Config {
+        ControlPort.open(ipc.server.Config {
             path: std.path.join(std.path.parent(path) ?? ".", "control.sock")
             service_name: "sbar"
         })?
     } catch { e => fail DaemonError { message: e.message() } }
-    defer ipc.service.ControlSocket.close(move socket)
+    defer ControlPort.close(socket)
 
     let .Some(bar_fd) = Bar.start() else { fail DaemonError { message: "Could not start AppKit." } }
     defer Bar.stop()
@@ -49,7 +49,7 @@ pub fn run_daemon(path: str) needs {
         macos.loop.MainLoop.watch(l, shell_fd)?
         macos.loop.MainLoop.watch(l, sensors_fd)?
         macos.loop.MainLoop.watch(l, watch_fd)?
-        if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) { macos.loop.MainLoop.watch(l, fd)? }
+        if ControlPort.poll_fd(socket) is .Some(fd) { macos.loop.MainLoop.watch(l, fd)? }
         if std.sys.Signals.poll_fd(signals) is .Some(fd) { macos.loop.MainLoop.watch(l, fd.raw_fd())? }
     } catch { e => fail loop_error(e) }
     try { macos.apps.Apps.observe(l)? } catch {
@@ -64,42 +64,32 @@ pub fn run_daemon(path: str) needs {
     report(app)
     schedule_tick(l)
 
+    // The app is held while the loop waits, for a menu's turns to use.
+    let held = std.hot.box_new<App>(move app)
+    let signals_fd = match std.sys.Signals.poll_fd(signals) {
+        .Some(fd) => fd.raw_fd()
+        .None => -1
+    }
+    Bar.serve_menus(held, socket, signals_fd)
+    app = std.hot.box_take<App>(held)
+
     while true {
-        // Draining before waiting also serves sources that have no descriptor in tests.
-        if !drain_socket(socket, mut app)? { break }
+        // Taking a turn before waiting also serves sources that have no descriptor in tests.
+        if !take_turn(socket, mut app)? { break }
         let interrupted = try { std.sys.Signals.try_recv(signals)?.is_some() } catch { std.sys.IoError { .. } => true }
         if interrupted { break }
-        while Bar.next_event() is .Some(event) {
-            match event {
-                .Clicked { display, depth, index, generation } => app.click(display, depth, index, generation)
-                .Chosen { index, entry, generation } => app.choose(index, entry, generation)
-                .Missed { depth } => app.close_popups(depth)
-                .ScreensChanged => {
-                    app.spaces_changed()
-                    app.render()
-                }
-                .SpacesChanged => app.spaces_changed()
-                .Sleeping => app.suspend()
-                .Woke => app.resume()
-            }
-        }
-        // A plugin that never stops writing must not keep the bar from everything else.
-        for _ in 0..REPORTS_PER_TURN {
-            let .Some(report) = Shell.next() else { break }
-            app.finish(report)
-        }
-        if Sensors.changed() { app.sense() }
-        publish_events(socket, mut app)
         match app.next_due_ns() {
             .Some(delay) => macos.loop.MainLoop.after(l, DUE, delay)
             .None => macos.loop.MainLoop.cancel(l, DUE)
         }
-        match ipc.service.ControlSocket.next_deadline_ns(socket) {
+        match ControlPort.next_deadline_ns(socket) {
             .Some(delay) => macos.loop.MainLoop.after(l, SOCKET, delay)
             .None => macos.loop.MainLoop.cancel(l, SOCKET)
         }
 
+        std.hot.box_put<App>(held, move app)
         let next = try { macos.loop.MainLoop.next(l, .None)? } catch { e => fail loop_error(e) }
+        app = std.hot.box_take<App>(held)
         let .Some(event) = next else { break }
         match event {
             .App(.Activated(front)) => app.set_front_application(FrontApplication { name: front.name.clone(), pid: front.pid })
@@ -124,11 +114,68 @@ pub fn run_daemon(path: str) needs {
     }
 }
 
-/// Answers waiting requests. Returns false once a `stop` reply has been sent.
-priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
-    Bar, Shell, Sensors, ipc.service.ControlSocket, std.sys.Fs, std.sys.Clock,
+/// Does everything that waits to be done. Returns false once a `stop` reply has been sent.
+priv fn take_turn(socket: u64, mut app: App) -> bool needs {
+    Bar, Shell, Sensors, skylight.spaces.Spaces, ControlPort, std.sys.Fs, std.sys.Env, std.sys.Clock,
 } fails { DaemonError } {
-    let events = try { ipc.service.ControlSocket.poll(socket, .Some(0))? } catch {
+    // A menu is noted before a request can change its item.
+    while Bar.next_event() is .Some(event) {
+        match event {
+            .Clicked { display, depth, index, generation } => app.click(display, depth, index, generation)
+            .MenuOpened { index, generation } => app.open_menu(index, generation)
+            .Chosen { index, entry, generation } => app.choose(index, entry, generation)
+            // This only wakes the loop, to see to what the menu's turns left.
+            .MenuClosed => {}
+            .Missed { depth } => app.close_popups(depth)
+            .ScreensChanged => {
+                app.spaces_changed()
+                app.render()
+            }
+            .SpacesChanged => app.spaces_changed()
+            .Sleeping => app.suspend()
+            .Woke => app.resume()
+        }
+    }
+    if !drain_socket(socket, mut app)? { return false }
+    // A plugin that never stops writing must not keep the bar from everything else.
+    for _ in 0..REPORTS_PER_TURN {
+        let .Some(report) = Shell.next() else { break }
+        app.finish(report)
+    }
+    if Sensors.changed() { app.sense() }
+    publish_events(socket, mut app)
+    true
+}
+
+/// Takes a turn while a menu is open. Returns 0 to close the menu.
+@c_fn("sbar_menu_turn")
+priv fn on_menu_turn(held: u64, socket: u64, new_second: i32) -> i32 {
+    provide {
+        std.sys.Host, skylight.Live, ipc.posix.Posix, ControlPort.Live, AppKit, Bar.Live, Spawner, Shell.Live, SensorKit, Sensors.Live,
+    } {
+        if take_menu_turn(held, socket, new_second != 0) { 1 } else { 0 }
+    }
+}
+
+/// Changes to the configuration file, and of the front application, wait for the menu to close.
+priv fn take_menu_turn(held: u64, socket: u64, new_second: bool) -> bool needs {
+    Bar, Shell, Sensors, skylight.spaces.Spaces, ControlPort, std.sys.Fs, std.sys.Env, std.sys.Clock,
+} {
+    // It is in use if something other than the main loop let the menu open.
+    let .Some(app) = std.hot.try_box_take<App>(held) else { return true }
+    if new_second { app.update() }
+    if app.next_due_ns() is .Some(0) { app.run_due() }
+    // The main loop reports a failure once the menu has closed.
+    let running = (try take_turn(socket, mut app)).ok() ?? false
+    std.hot.box_put<App>(held, move app)
+    running
+}
+
+/// Answers waiting requests. Returns false once a `stop` reply has been sent.
+priv fn drain_socket(socket: u64, mut app: App) -> bool needs {
+    Bar, Shell, Sensors, ControlPort, std.sys.Fs, std.sys.Clock,
+} fails { DaemonError } {
+    let events = try { ControlPort.poll(socket)? } catch {
         e => fail DaemonError { message: e.message() }
     }
     for event in move events {
@@ -136,26 +183,26 @@ priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
             .Request { id, request } => {
                 let stopping = request.command == "stop"
                 let response = if stopping { ipc.message.ControlResponse.success() } else { app.dispatch(request) }
-                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply {
+                ControlPort.reply(socket, id, ipc.server.Reply {
                     response
                     keep_open: request.command == "subscribe"
                     after_flush: if stopping { .Stop } else { .None }
                 })
             }
             .InvalidRequest { id, error } => {
-                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply {
+                ControlPort.reply(socket, id, ipc.server.Reply {
                     response: ipc.message.ControlResponse.failure(error)
                 })
             }
             _ => {}
         }
     }
-    ipc.service.ControlSocket.is_running(socket)
+    ControlPort.is_running(socket)
 }
 
-priv fn publish_events(socket: ipc.service.Socket, mut app: App) needs { ipc.service.ControlSocket } {
+priv fn publish_events(socket: u64, mut app: App) needs { ControlPort } {
     for event in app.take_events() {
-        ipc.service.ControlSocket.publish(socket, ipc.message.ControlResponse.with_value(event.to_json()))
+        ControlPort.publish(socket, ipc.message.ControlResponse.with_value(event.to_json()))
     }
 }
 

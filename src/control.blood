@@ -1,0 +1,49 @@
+/// The control socket, held where a menu's turns of the loop can reach it. `ipc.service.ControlSocket`
+/// keeps its sockets in the layer that opened them, which a callback from C cannot use.
+namespace sbar
+
+/// `socket` is what `open` returned.
+pub service ControlPort {
+    fn open(config: ipc.server.Config) -> u64 fails { ipc.Error }
+    fn poll_fd(socket: u64) -> Option<i32>
+    fn next_deadline_ns(socket: u64) -> Option<u64>
+    fn is_running(socket: u64) -> bool
+    /// Takes in what has arrived, without waiting.
+    fn poll(socket: u64) -> Vec<ipc.server.Event> fails { ipc.Error }
+    fn reply(socket: u64, id: ipc.server.RequestId, reply: ipc.server.Reply<ipc.message.ControlResponse>)
+    fn publish(socket: u64, response: ipc.message.ControlResponse)
+    fn close(socket: u64)
+}
+
+pub layer ControlPort.Live: ControlPort needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, ipc.posix.Posix } {
+    fn open(config: ipc.server.Config) -> u64 fails { ipc.Error } {
+        match (move std.hot.try_box_new<ipc.server.Server>(ipc.server.Server.open(config)?)) {
+            .Ok(socket) => socket
+            .Err(server) => {
+                ipc.server.Server.close(move server)
+                fail ipc.Error.InvalidConfig { message: "Could not hold the control socket." }
+            }
+        }
+    }
+    fn poll_fd(socket: u64) -> Option<i32> {
+        std.hot.with_box_mut<ipc.server.Server, Option<i32>>(socket) { mut s => s.poll_fd() }
+    }
+    fn next_deadline_ns(socket: u64) -> Option<u64> {
+        std.hot.with_box_mut<ipc.server.Server, Option<u64>>(socket) { mut s => s.next_deadline_ns() }
+    }
+    fn is_running(socket: u64) -> bool {
+        std.hot.with_box_mut<ipc.server.Server, bool>(socket) { mut s => s.is_running() }
+    }
+    fn poll(socket: u64) -> Vec<ipc.server.Event> fails { ipc.Error } {
+        let server = std.hot.box_take<ipc.server.Server>(socket)
+        defer std.hot.box_put<ipc.server.Server>(socket, move server)
+        server.poll_events(.Some(0))?
+    }
+    fn reply(socket: u64, id: ipc.server.RequestId, reply: ipc.server.Reply<ipc.message.ControlResponse>) {
+        std.hot.with_box_mut<ipc.server.Server, ()>(socket) { mut s => s.reply_event(id, reply) }
+    }
+    fn publish(socket: u64, response: ipc.message.ControlResponse) {
+        std.hot.with_box_mut<ipc.server.Server, ()>(socket) { mut s => s.publish<ipc.message.ControlResponse>(response) }
+    }
+    fn close(socket: u64) { ipc.server.Server.close(std.hot.box_into_inner<ipc.server.Server>(socket)) }
+}

@@ -1,6 +1,9 @@
 /// The bar's state, and what it does with requests, clicks and changes. Holds no open handles.
 namespace sbar
 
+/// The right-click menu that opened last. Its item may change while it is open.
+pub struct OpenMenu { index: u64, generation: u32, choices: Vec<Choice> }
+
 pub struct App {
     path: str
     config: Configuration
@@ -74,6 +77,7 @@ pub struct App {
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
     popup_display: u32 = 0
+    menu: Option<OpenMenu> = .None
     reported: Vec<Reported> = []
     /// Events that subscribers have yet to hear of.
     events: Vec<RuntimeEvent> = []
@@ -1333,12 +1337,18 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
     if !app.open.is_empty() { app.render() }
 }
 
-/// Runs what was chosen from an item's context menu.
-pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
+/// Notes what the item's right-click menu offers.
+pub fn App.open_menu(mut app: App, index: u64, generation: u32) {
+    app.menu = .None
     if generation != app.generation || index >= app.config.items.len() { return }
-    let choices = app.config.items[index].choices()
-    if entry >= choices.len() { return }
-    app.act(choices[entry].action.clone())
+    app.menu = .Some(OpenMenu { index, generation, choices: app.config.items[index].choices() })
+}
+
+/// Runs what was chosen from the menu that opened last, as it was then.
+pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
+    let .Some(menu) = std.mem.take(mut app.menu) else { return }
+    if menu.index != index || menu.generation != generation || entry >= menu.choices.len() { return }
+    app.act(menu.choices[entry].action.clone())
     if !app.open.is_empty() { app.render() }
 }
 

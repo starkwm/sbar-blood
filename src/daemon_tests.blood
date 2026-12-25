@@ -2,7 +2,7 @@ namespace sbar
 
 test "the daemon follows the front application, then cleans up on stop" {
     provide {
-        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
+        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, fake.ControlPort, std.sys.Signals.Test, std.sys.MemFs,
         std.sys.SystemEnv, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed,
     } {
         macos.fake.Control.activate(macos.apps.App { pid: 7, name: "Mail" })
@@ -16,11 +16,11 @@ test "the daemon follows the front application, then cleans up on stop" {
 
 test "subscribers hear of events after the reply to them" {
     provide {
-        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
+        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, fake.ControlPort, std.sys.Signals.Test, std.sys.MemFs,
         std.sys.SystemEnv, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed,
     } {
-        let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: "/s" })?
-        defer ipc.service.ControlSocket.close(move socket)
+        let socket = ControlPort.open(ipc.server.Config { path: "/s" })?
+        defer ControlPort.close(socket)
         let app = App.new("/etc/sbar/config.json", FrontApplication {})?
         let client = ipc.fake.Control.send(ipc.message.ControlRequest { command: "subscribe" })
         assert drain_socket(socket, mut app)?
@@ -33,5 +33,30 @@ test "subscribers hear of events after the reply to them" {
             "{\"ok\":true,\"value\":\"subscribed\"}"
             "{\"ok\":true,\"value\":{\"kind\":\"trigger\",\"name\":\"go\",\"value\":true}}"
         ]
+    }
+}
+
+test "a turn during a menu keeps the bar going, unless the app is in use" {
+    provide {
+        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, ipc.fake.Bus, fake.ControlPort, std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Fixed,
+    } {
+        let socket = ControlPort.open(ipc.server.Config { path: "/s" })?
+        defer ControlPort.close(socket)
+        let held = std.hot.box_new<App>(App.new("/etc/sbar/config.json", FrontApplication {})?)
+        fake.Control.set_date("12:01")
+        assert take_menu_turn(held, socket, true)
+        assert labels().contains("12:01")
+
+        let query = ipc.fake.Control.send(ipc.message.ControlRequest { command: "query" })
+        let app = std.hot.box_take<App>(held)
+        assert take_menu_turn(held, socket, true)
+        assert ipc.fake.Control.receive(query) is .None
+        std.hot.box_put<App>(held, move app)
+        assert take_menu_turn(held, socket, false)
+        assert ipc.fake.Control.receive(query) is .Some(_)
+
+        let _ = ipc.fake.Control.send(ipc.message.ControlRequest { command: "stop" })
+        assert !take_menu_turn(held, socket, false)
+        let _ = std.hot.box_into_inner<App>(held)
     }
 }
