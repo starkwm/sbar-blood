@@ -2,7 +2,7 @@
 namespace sbar
 
 /// Starts `action`, returning why it could not start.
-pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env, std.sys.Process } {
+pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env } {
     match action.kind {
         .Url => {
             let url = expand(action.value)
@@ -15,28 +15,19 @@ pub fn run_action(action: Action) -> Option<str> needs { Bar, std.sys.Env, std.s
         .Application => {
             if Bar.open_application(expand(action.value)) { .None } else { .Some("Application not found.") }
         }
-        .Command => run_command(action.value)
         // The app runs these itself.
-        .Pomodoro | .KeepAwake | .Microphone | .InputSource => .None
+        .Command | .Pomodoro | .KeepAwake | .Microphone | .InputSource => .None
     }
 }
 
-/// Starts a shell command without waiting for it. The outer shell exits at once, leaving launchd to
-/// reap the command, so its own exit status is not reported.
-priv fn run_command(command: str) -> Option<str> needs { std.sys.Process } {
-    try {
-        std.sys.Process.run(std.sys.Command {
-            program: "/bin/sh"
-            args: ["-c", "/bin/sh -c \"$1\" </dev/null >/dev/null 2>&1 &", "sbar", command.clone()]
-            cwd: ""
-            stdout: .Null
-            stderr: .Null
-            timeout_ns: 5_000_000_000
-        })?
-        .None
-    } catch {
-        std.sys.IoError { kind, .. } => .Some("Could not launch command: ${std.sys.IoKind.message(kind)}")
-        std.sys.Nonzero { .. } => .Some("Could not launch command.")
+/// Why a click's command failed, or `.None` if it did not.
+pub fn command_failure(outcome: Outcome) -> Option<str> {
+    match outcome {
+        .Exited { code, output } => if code == 0 { .None } else { .Some("Command exited $code: ${output.trim()}") }
+        .TimedOut => .Some("Command timed out.")
+        .TooLong => .Some("Command exceeded 64 KB of output.")
+        // Only plugins report these.
+        .Wrote { .. } | .Unfinished => .None
     }
 }
 

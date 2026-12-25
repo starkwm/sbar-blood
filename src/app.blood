@@ -69,6 +69,8 @@ pub struct App {
     spaces_due: Option<u64> = .None
     spaces_tries: u64 = 0
     last_job: u32 = 0
+    /// The jobs of commands that clicks started. Unlike an item's own, they outlast sleep and reloads.
+    clicked: Vec<u32> = []
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
     popup_display: u32 = 0
@@ -1128,6 +1130,12 @@ priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
 
 /// Shows the result of a command, a plugin or a request, and schedules its next run.
 pub fn App.finish(mut app: App, report: Report) needs { Bar, Shell, std.sys.Clock } {
+    if app.clicked.contains(report.job) {
+        app.clicked.retain { job => job != report.job }
+        app.action_error = command_failure(report.outcome)
+        if !app.open.is_empty() { app.render() }
+        return
+    }
     for at in 0..app.plugins.len() {
         if app.plugins[at].job != report.job { continue }
         app.hear_plugin(at, report.outcome)
@@ -1296,7 +1304,7 @@ pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spa
 }
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
-pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
+pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
     if generation != app.generation || depth > app.open.len() { return }
     let sessions = app.config.items.len() + SECTIONS.len()
     if index >= sessions {
@@ -1326,7 +1334,7 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
 }
 
 /// Runs what was chosen from an item's context menu.
-pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
+pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
     if generation != app.generation || index >= app.config.items.len() { return }
     let choices = app.config.items[index].choices()
     if entry >= choices.len() { return }
@@ -1334,7 +1342,17 @@ pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs {
     if !app.open.is_empty() { app.render() }
 }
 
-priv fn App.act(mut app: App, action: Action) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
+/// How long a click's command may run.
+priv const CLICK_TIMEOUT_MS: u64 = 5_000
+
+priv fn App.act(mut app: App, action: Action) needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Env } {
+    if action.kind == .Command {
+        let job = app.next_job()
+        let error = Shell.run(job, action.value, true, CLICK_TIMEOUT_MS)
+        // Until it ends, the last action's error stays.
+        if error == 0 { app.clicked.push(job) } else { app.action_error = .Some("Could not launch command ($error).") }
+        return
+    }
     app.action_error = match action.kind {
         .Pomodoro => app.control_pomodoro(action.value)
         .KeepAwake => if parse_keep_awake(action.value) is .Some(wanted) { app.control_keep_awake(wanted) } else { .None }

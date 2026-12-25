@@ -15,7 +15,7 @@ pub struct DaemonError { pub message: str }
 /// Runs the bar until `stop`, SIGINT or SIGTERM.
 pub fn run_daemon(path: str) needs {
     Bar, Shell, Sensors, skylight.spaces.Spaces, macos.loop.MainLoop, macos.apps.Apps, configuration.watcher.FileWatcher, ipc.service.ControlSocket,
-    std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock,
+    std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock,
 } fails { DaemonError } {
     // Taking the socket first means a second bar exits before it draws anything.
     let socket = try {

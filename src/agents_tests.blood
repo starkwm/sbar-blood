@@ -150,7 +150,7 @@ test "finished sessions leave the bar, and dismissed ones return with a new stat
 }
 
 test "the popover lists sessions as they change, each with a button that dismisses it" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("{\"id\":\"g\",\"type\":\"agentActivity\",\"agentActivity\":{\"staleAfter\":60}}")?
         let app = start("")?
         send_agent(mut app, agent_report("b", "r", 0, "working", ",\"title\":\"Fix\",\"project\":\"/p\",\"host\":\"T3\""))

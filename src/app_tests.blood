@@ -80,7 +80,7 @@ test "removing a display closes its panel" {
 }
 
 test "a click runs the item's action unless its panel is outdated" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("""
 {"id":"a","type":"text","text":"x","primaryAction":{"kind":"url","value":"https://a.example"}},
             {"id":"b","type":"text","text":"y","primaryAction":{"kind":"url","value":"file:///etc"}}
@@ -93,6 +93,38 @@ test "a click runs the item's action unless its panel is outdated" {
         app.click(1, 0, 1, app.generation)
         assert app.action_error == .Some("Invalid URL action.")
         assert fake.Control.opened().len() == 1
+    }
+}
+
+test "a click's command reports how it ended" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
+        write_items("""
+{"id":"a","type":"text","text":"x","popup":"Details","primaryAction":{"kind":"command","value":"one"}},
+            {"id":"b","type":"text","text":"y","primaryAction":{"kind":"command","value":"two"}},
+            {"id":"c","type":"text","text":"z","primaryAction":{"kind":"command","value":"unlaunchable"}}
+""")?
+        let app = start("")?
+        app.click(1, 0, 1, app.generation)
+        app.click(1, 0, 0, app.generation)
+        assert scripts() == ["two", "one"]
+        assert fake.ShellControl.running()[0].merge_stderr
+        assert fake.ShellControl.running()[0].timeout_ms == 5_000
+
+        // Both run at once, and the popover shows a failure as soon as it is known.
+        end_script(mut app, "one", .Exited { code: 3, output: "no\n" })
+        assert app.action_error == .Some("Command exited 3: no")
+        assert fake.Control.popups()[0].error == "Command exited 3: no"
+        app.suspend()
+        app.resume()
+        assert scripts() == ["two"]
+        end_script(mut app, "two", .Exited { code: 0, output: "fine" })
+        assert app.action_error == .None
+
+        app.click(1, 0, 1, app.generation)
+        end_script(mut app, "two", .TimedOut)
+        assert app.action_error == .Some("Command timed out.")
+        app.click(1, 0, 2, app.generation)
+        assert app.action_error == .Some("Could not launch command (7).")
     }
 }
 
@@ -121,7 +153,7 @@ priv const POPUPS: str = """
 priv fn anchors() -> Vec<u64> needs { fake.Control } { [popup.anchor for popup in fake.Control.popups()] }
 
 test "clicking an item toggles its popover, and clicking another moves it" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items(POPUPS)?
         let app = start("")?
         assert labels() == ["p", "t"]
@@ -142,7 +174,7 @@ test "clicking an item toggles its popover, and clicking another moves it" {
 }
 
 test "a nested popover closes without its parent" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items(POPUPS)?
         let app = start("")?
         app.click(1, 0, 0, app.generation)
@@ -157,7 +189,7 @@ test "a nested popover closes without its parent" {
 }
 
 test "popovers close when the configuration changes or their display goes" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items(POPUPS)?
         let app = start("")?
         app.click(1, 0, 0, app.generation)
@@ -175,7 +207,7 @@ test "popovers close when the configuration changes or their display goes" {
 }
 
 test "an open popover shows a failed action and follows the clock" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("""
 {"id": "p", "type": "popup", "children": [
     {"id": "c", "type": "datetime"},
@@ -200,7 +232,11 @@ priv fn scripts() -> Vec<str> needs { fake.ShellControl } { [run.script.clone() 
 
 /// Ends the job running `script` successfully and gives the app its result.
 priv fn complete(mut app: App, script: str, output: str) needs { Bar, Shell, fake.ShellControl, std.sys.Clock } {
-    fake.ShellControl.finish(script, .Exited { code: 0, output: output.clone() })
+    end_script(mut app, script, .Exited { code: 0, output: output.clone() })
+}
+
+priv fn end_script(mut app: App, script: str, outcome: Outcome) needs { Bar, Shell, fake.ShellControl, std.sys.Clock } {
+    fake.ShellControl.finish(script, outcome)
     while Shell.next() is .Some(finished) { app.finish(finished) }
 }
 
@@ -397,7 +433,7 @@ priv const OVERFLOWING: str = """
 """
 
 test "the overflow button lists the items that do not fit, and closes once they do" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items(OVERFLOWING)?
         let app = start("")?
         assert labels() == ["a", "More bar items"]
@@ -530,7 +566,7 @@ test "media follows its players until they quit, and is watched only while shown
 }
 
 test "a countdown follows the clock, unless it holds its value" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let settings = "\"type\":\"countdown\",\"countdown\":{\"target\":\"1970-01-01T00:00:10\",\"precision\":\"seconds\"}"
         write_items("{\"id\":\"a\",$settings},{\"id\":\"m\",$settings,\"refresh\":{\"mode\":\"manual\"}}")?
         let app = start("")?
@@ -561,7 +597,7 @@ priv fn answer(mut app: App, temperature: Option<str>) needs { Bar, Shell, fake.
 }
 
 test "items at the same place share a request, at the shortest interval" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("${weather_item("a", "1.5", 900)},${weather_item("b", "1.5", 600)}")?
         let app = start("")?
         assert scripts().len() == 1
@@ -583,7 +619,7 @@ test "items at the same place share a request, at the shortest interval" {
 }
 
 test "a failed request keeps the last reading, and is soon tried again" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items(weather_item("a", "1.5", 900))?
         let app = start("")?
         answer(mut app, .None)
@@ -605,7 +641,7 @@ test "a failed request keeps the last reading, and is soon tried again" {
 priv fn timer_text() -> str needs { fake.Control } { fake.Control.panels()[0].items[0].content.text.clone() }
 
 test "a click runs the timer, which counts through sleep and reloads" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let item = "{\"id\":\"p\",\"type\":\"pomodoro\",\"pomodoro\":{\"focusMinutes\":1,\"sound\":true,\"autoStart\":true}}"
         write_items(item)?
         let app = start("")?
@@ -638,7 +674,7 @@ test "a click runs the timer, which counts through sleep and reloads" {
 }
 
 test "the timer answers requests and other items' actions while an item shows it" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let skip = "{\"id\":\"s\",\"type\":\"text\",\"text\":\"Skip\",\"primaryAction\":{\"kind\":\"pomodoro\",\"value\":\"skip\"}}"
         write_items("{\"id\":\"p\",\"type\":\"pomodoro\"},$skip")?
         let app = start("")?
@@ -658,7 +694,7 @@ test "the timer answers requests and other items' actions while an item shows it
 }
 
 test "Bluetooth and audio devices are watched only while shown, and hold their value when asked" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("{\"id\":\"b\",\"text\":\"\",\"type\":\"bluetooth\"},{\"id\":\"o\",\"text\":\"\",\"type\":\"audioDevice\"},{\"id\":\"i\",\"text\":\"\",\"type\":\"audioDevice\",\"audioDevice\":{\"device\":\"input\"}},{\"id\":\"m\",\"text\":\"\",\"type\":\"bluetooth\",\"refresh\":{\"mode\":\"manual\"}}")?
         fake.SensorControl.set_devices(.Named("Speakers"), .Disconnected)
         let app = start("")?
@@ -685,7 +721,7 @@ priv fn ask(mut app: App, command: str, operation: str, value: Option<str> = .No
 }
 
 test "muting uses the mute control, or drops the level and restores it" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("{\"id\":\"m\",\"type\":\"microphone\"}")?
         fake.SensorControl.set_microphone(.Some(Microphone { device: 1, name: "Mic", level: .Some(0.7), can_set_level: true }))
         let app = start("")?
@@ -707,7 +743,7 @@ test "muting uses the mute control, or drops the level and restores it" {
 }
 
 test "the microphone answers without an item, and says why it cannot be muted" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
         let app = start("")?
         assert ask(mut app, "microphone", "status") == "ok"
@@ -720,7 +756,7 @@ test "the microphone answers without an item, and says why it cannot be muted" {
 }
 
 test "a click keeps the Mac awake for the configured time, through sleep and reloads" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let item = "{\"id\":\"k\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"2m\"}}"
         write_items(item)?
         let app = start("")?
@@ -747,7 +783,7 @@ test "a click keeps the Mac awake for the configured time, through sleep and rel
 }
 
 test "keep awake answers requests while an item shows it" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let hour = "{\"id\":\"h\",\"type\":\"text\",\"text\":\"h\",\"primaryAction\":{\"kind\":\"keepAwake\",\"value\":\"start:1h\"}}"
         write_items("$hour,{\"id\":\"k\",\"type\":\"keepAwake\",\"keepAwake\":{\"duration\":\"5m\"}}")?
         let app = start("")?
@@ -780,7 +816,7 @@ test "keep awake answers requests while an item shows it" {
 }
 
 test "a click selects the next input source, and other items can select the previous" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         let back = "{\"id\":\"b\",\"type\":\"popup\",\"text\":\"b\",\"primaryAction\":{\"kind\":\"inputSource\",\"value\":\"previous\"}}"
         write_items("{\"id\":\"i\",\"type\":\"inputSource\"},$back")?
         let british = InputSource { id: "gb", name: "British", language: "en" }
@@ -801,7 +837,7 @@ test "a click selects the next input source, and other items can select the prev
 }
 
 test "privacy, VPN and thermal items follow changes, and are watched only while shown" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("{\"id\":\"p\",\"type\":\"privacy\"},{\"id\":\"v\",\"type\":\"vpn\"},{\"id\":\"t\",\"type\":\"thermal\"}")?
         let app = start("")?
         assert fake.SensorControl.watched() == Watched { privacy: true, vpn: true, thermal: true }
@@ -823,7 +859,7 @@ priv fn usable() -> Vec<str> needs { fake.Control } {
 }
 
 test "a right-click offers the item's controls and its secondary action" {
-    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv } {
         write_items("""
 {"id": "p", "type": "popup", "text": "p", "children": [{"id": "s", "type": "spaces", "secondaryAction": {"kind": "url", "value": "file:///etc"}}]},
 {"id": "t", "type": "pomodoro", "text": "", "refresh": {"mode": "manual"}, "secondaryAction": {"kind": "url", "value": "https://a.example"}}
