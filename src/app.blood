@@ -791,24 +791,30 @@ priv fn App.follow_agents(mut app: App) needs { std.sys.Clock } {
     app.agents = .Some(store)
 }
 
+/// Leaves room in the response for what goes around the list.
+priv const LONGEST_LIST: u64 = ipc.client.MAX_RESPONSE_BYTES - 1024
+
+/// Takes in a report or dismissal. Answers with every session, as `list` does.
 priv fn App.control_agents(mut app: App, arguments: Vec<str>, value: Option<std.json.Value>) -> ipc.message.ControlResponse needs { Bar, std.sys.Clock } {
     let .Some(store) = std.mem.take(mut app.agents) else { return ipc.message.ControlResponse.failure("No active agentActivity item.") }
     let now = wall_ms()
-    let response = ipc.message.ControlResponse.success()
+    let refused: Option<str> = .None
     if arguments == ["report"] && value is .Some(report) {
         try { store.accept(decode_agent_report(report)?, now)? } catch {
-            ConfigError { message } => { response = ipc.message.ControlResponse.failure(message) }
+            ConfigError { message } => { refused = .Some(message) }
         }
     } else if arguments.len() == 3 && arguments[0] == "dismiss" {
         store.dismiss(arguments[1], arguments[2])
-    } else if arguments == ["list"] {
-        response = ipc.message.ControlResponse.with_value(store.to_json(now))
-    } else {
-        response = ipc.message.ControlResponse.failure("Expected report with a value, dismiss with a source and session, or list.")
+    } else if arguments != ["list"] {
+        refused = .Some("Expected report with a value, dismiss with a source and session, or list.")
     }
+    let sessions = store.to_json(now)
     app.agents = .Some(store)
     app.update()
-    response
+    if refused is .Some(message) { return ipc.message.ControlResponse.failure(message) }
+    // The socket closes instead of sending a longer response, though a report or dismissal was taken in.
+    if std.json.encode(sessions).len() <= LONGEST_LIST { return ipc.message.ControlResponse.with_value(sessions) }
+    if arguments == ["list"] { ipc.message.ControlResponse.failure("The list of sessions is too long.") } else { ipc.message.ControlResponse.success() }
 }
 
 priv fn App.fetch_weather(mut app: App, at: u64) needs { Shell, std.sys.Clock } {

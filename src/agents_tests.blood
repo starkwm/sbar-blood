@@ -108,6 +108,32 @@ priv fn send_agent(mut app: App, value: std.json.Value) -> str needs { Bar, Shel
     response.error ?? "ok"
 }
 
+test "a report and a dismissal answer with every session, unless they are too long to send" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"g\",\"type\":\"agentActivity\"}")?
+        let app = start("")?
+        send_agent(mut app, agent_report("b", "r", 0, "idle"))
+        let list = ipc.message.ControlRequest { command: "agents", arguments: ["list"] }
+        let answer = app.dispatch(ipc.message.ControlRequest {
+            command: "agents"
+            arguments: ["report"]
+            value: .Some(agent_report("a", "r", 0, "idle"))
+        })
+        assert std.json.encode(answer.value).contains("\"session\":\"a\"") && std.json.encode(answer.value).contains("\"session\":\"b\"")
+        assert answer == app.dispatch(list)
+        let dismissed = app.dispatch(ipc.message.ControlRequest { command: "agents", arguments: ["dismiss", "s", "a"] })
+        assert std.json.encode(dismissed.value).contains("\"dismissed\":true")
+        assert dismissed == app.dispatch(list)
+
+        let long = std.text.repeat("x", 1024)
+        let extra = ",\"title\":\"$long\",\"project\":\"$long\",\"agent\":\"$long\",\"identity\":\"$long\""
+        for i in 0..260 { send_agent(mut app, agent_report("n$i", "r", 0, "idle", extra)) }
+        assert app.dispatch(list).error == .Some("The list of sessions is too long.")
+        let last = app.dispatch(ipc.message.ControlRequest { command: "agents", arguments: ["dismiss", "s", "b"] })
+        assert last.ok && last.value.is_none()
+    }
+}
+
 test "finished sessions leave the bar, and dismissed ones return with a new state" {
     provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
         write_items("{\"id\":\"t\",\"type\":\"text\",\"text\":\"x\"}")?
