@@ -979,8 +979,8 @@ void sbar_render(const uint8_t *bytes, size_t length) {
 @interface SbarPopupView : NSView
 @property NSDictionary *popup;
 @property NSTextField *text, *error;
-@property SbarView *list;
-/// Holds `list`, which can be taller.
+@property SbarView *list, *sessions;
+/// Holds `sessions`, which can be taller.
 @property NSScrollView *scroll;
 @end
 
@@ -1012,7 +1012,9 @@ void sbar_render(const uint8_t *bytes, size_t length) {
     self.text = [self addText:NSColor.labelColor];
     self.error = [self addText:NSColor.systemRedColor];
     self.list = [[SbarView alloc] initWithFrame:NSZeroRect];
-    self.list.hovered = self.list.pressed = -1;
+    self.sessions = [[SbarView alloc] initWithFrame:NSZeroRect];
+    self.list.hovered = self.list.pressed = self.sessions.hovered = self.sessions.pressed = -1;
+    [self addSubview:self.list];
     self.scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     self.scroll.drawsBackground = NO;
     self.scroll.hasVerticalScroller = YES;
@@ -1020,35 +1022,43 @@ void sbar_render(const uint8_t *bytes, size_t length) {
     // One that takes no room, whatever System Settings says.
     self.scroll.scrollerStyle = NSScrollerStyleOverlay;
     self.scroll.verticalScrollElasticity = NSScrollElasticityNone;
-    self.scroll.documentView = self.list;
+    self.scroll.documentView = self.sessions;
     [self addSubview:self.scroll];
     return self;
 }
 
-/// Stacks the text, items and error, and returns the size that takes.
+/// Stacks the sessions, text, items and error, and returns the size that takes.
 - (NSSize)show:(NSDictionary *)popup {
-    const double padding = 16, spacing = 8, widest = 448;
+    // A field insets its text by 2 on both sides.
+    const double padding = 16, spacing = 8, widest = 448, inset = 2;
     self.popup = popup;
     // Setting a field, even to what it shows, drops what is selected in it.
     if (![self.text.stringValue isEqual:popup[@"text"]]) self.text.stringValue = popup[@"text"];
     if (![self.error.stringValue isEqual:popup[@"error"]]) self.error.stringValue = popup[@"error"];
-    double width = 88, y = padding;
-    self.list.frame = NSMakeRect(0, 0, [popup[@"width"] doubleValue], [popup[@"height"] doubleValue]);
-    for (NSView *view in @[ self.text, self.scroll, self.error ]) {
-        NSSize size = NSMakeSize([popup[@"width"] doubleValue], [popup[@"visible_height"] doubleValue]);
-        if (view != self.scroll) {
-            NSTextField *field = (NSTextField *)view;
-            size = field.stringValue.length
-                ? ceiled([field.cell cellSizeForBounds:NSMakeRect(0, 0, widest, CGFLOAT_MAX)]) : NSZeroSize;
+    double width = [popup[@"width"] doubleValue], y = padding;
+    self.sessions.frame = NSMakeRect(0, 0, width, [popup[@"sessions_height"] doubleValue]);
+    for (NSView *view in @[ self.scroll, self.text, self.list, self.error ]) {
+        NSRect frame = NSMakeRect(padding, y, width, 0);
+        if (view == self.scroll) {
+            frame.size.height = [popup[@"visible_sessions_height"] doubleValue];
+        } else if (view == self.list) {
+            frame.size.height = [popup[@"height"] doubleValue];
+        } else if (((NSTextField *)view).stringValue.length) {
+            NSCell *cell = ((NSTextField *)view).cell;
+            frame.size = ceiled([cell cellSizeForBounds:NSMakeRect(0, 0, widest + inset * 2, CGFLOAT_MAX)]);
+            frame.origin.x -= inset;
         }
-        view.hidden = size.height <= 0;
+        view.hidden = frame.size.height <= 0;
         if (view.hidden) continue;
         if (y > padding) y += spacing;
-        view.frame = NSMakeRect(padding, y, size.width, size.height);
-        width = MAX(width, size.width);
-        y += size.height;
+        frame.origin.y = y;
+        view.frame = frame;
+        y += frame.size.height;
     }
     self.list.panel = popup;
+    NSMutableDictionary *sessions = popup.mutableCopy;
+    sessions[@"items"] = popup[@"sessions"];
+    self.sessions.panel = sessions;
     return NSMakeSize(width + padding * 2, y + padding);
 }
 @end

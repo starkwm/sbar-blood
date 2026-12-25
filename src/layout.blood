@@ -157,11 +157,12 @@ priv fn is_shown(config: Configuration, index: u64, looks: Vec<Look>) -> bool {
 }
 
 priv const POPUP_SPACING: f64 = 8.0
+priv const POPUP_MIN_WIDTH: f64 = 88.0
 priv const POPUP_MAX_WIDTH: f64 = 448.0
 
 /// The popover for the node with index `anchor`, one of `beside`. It lists the item's children in a
 /// column or, for an overflow button, the items missing from `beside`.
-pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks: Vec<Look>) -> Popup needs { Bar } {
+pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks: Vec<Look>, error: str) -> Popup needs { Bar } {
     let text = ""
     let rows: Vec<Placed> = []
     if anchor < config.items.len() {
@@ -176,20 +177,26 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
             if !shown { rows.push(entry.clone()) }
         }
     }
-    let nodes: Vec<Node> = []
-    let width: f64 = 0.0
-    let y: f64 = 0.0
-    if anchor < config.items.len() && config.items[anchor].kind == .AgentActivity {
-        width = SESSION_MIN_WIDTH
-        y = add_sessions(looks[anchor].rows, config.items.len() + SECTIONS.len(), mut width, mut nodes)
+    let width = POPUP_MIN_WIDTH
+    for line in [text.clone(), error.clone()] {
+        if !line.is_empty() { width = width.max(Bar.measure(Content { text: line.clone() }).width.min(POPUP_MAX_WIDTH)) }
     }
-    let sessions_height = y
+    for row in mut rows {
+        row.width = row.width.min(POPUP_MAX_WIDTH)
+        width = width.max(row.width)
+    }
+    let sessions: Vec<Node> = []
+    let sessions_height: f64 = 0.0
+    if anchor < config.items.len() && config.items[anchor].kind == .AgentActivity {
+        width = width.max(SESSION_MIN_WIDTH)
+        sessions_height = add_sessions(looks[anchor].rows, config.items.len() + SECTIONS.len(), mut width, mut sessions)
+    }
+    let nodes: Vec<Node> = []
+    let y: f64 = 0.0
     for row in mut rows {
         if y > 0.0 { y += POPUP_SPACING }
-        row.width = row.width.min(POPUP_MAX_WIDTH)
         let height = row.height()
         add_nodes(config, row, 0.0, y + height / 2.0, height, mut nodes)
-        width = width.max(row.width)
         y += height
     }
     Popup {
@@ -204,11 +211,13 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
             .Right => "left"
         }
         generation: 0
+        sessions
+        sessions_height
+        visible_sessions_height: sessions_height.min(SESSIONS_MAX_HEIGHT)
         text
-        error: ""
+        error: error.clone()
         width
         height: y
-        visible_height: if sessions_height > 0.0 { y.min(SESSIONS_MAX_HEIGHT) } else { y }
         items: nodes
     }
 }

@@ -162,7 +162,7 @@ test "clicking an item toggles its popover, and clicking another moves it" {
         assert popup.anchor == 0
         assert [node.label.clone() for node in popup.items] == ["abc", "More"]
         assert [node.frame.y for node in popup.items] == [0.0, 24.0]
-        assert popup.width == 40.0
+        assert popup.width == 88.0
         assert popup.height == 40.0
 
         app.click(1, 0, 4, app.generation)

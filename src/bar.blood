@@ -125,7 +125,7 @@ pub struct Panel {
     pub items: Vec<Node>
 }
 
-/// A popover attached to an item: text, then items, then an error.
+/// A popover attached to an item: agents' sessions, then text, then items, then an error.
 @derive(Eq, std.Json)
 pub struct Popup {
     pub display: u32
@@ -136,13 +136,16 @@ pub struct Popup {
     /// The side of its item it opens on: "top", "bottom", "left" or "right".
     pub side: str
     pub generation: u32
+    /// The lines and buttons of agents' sessions, with positions of their own.
+    pub sessions: Vec<Node>
+    pub sessions_height: f64
+    /// How much of `sessions_height` shows at once. The rest scrolls.
+    pub visible_sessions_height: f64
     pub text: str
     pub error: str
-    /// The size of `items`.
     pub width: f64
+    /// The height of `items`.
     pub height: f64
-    /// How much of `height` shows at once. The rest scrolls.
-    pub visible_height: f64
     pub items: Vec<Node>
 }
 
