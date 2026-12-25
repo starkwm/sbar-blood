@@ -15,7 +15,8 @@
         "text": "Terminal",
         "symbol": "terminal",
         "style": { "background": "#313244", "hoverBackground": "#45475A" },
-        "primaryAction": { "kind": "application", "value": "com.apple.Terminal" }
+        "primaryAction": { "kind": "application", "value": "com.apple.Terminal" },
+        "secondaryAction": { "kind": "application", "value": "com.apple.ActivityMonitor" }
       },
       {
         "id": "spaces",
@@ -74,20 +75,6 @@
             "pomodoro": { "tints": { "focus": "#F9E2AF", "shortBreak": "#A6E3A1", "longBreak": "#89B4FA", "paused": "#FAB387" } }
           },
           {
-            "id": "timer-skip",
-            "type": "text",
-            "text": "Skip phase",
-            "symbol": "forward.end",
-            "primaryAction": { "kind": "pomodoro", "value": "skip" }
-          },
-          {
-            "id": "timer-reset",
-            "type": "text",
-            "text": "Reset cycle",
-            "symbol": "arrow.counterclockwise",
-            "primaryAction": { "kind": "pomodoro", "value": "reset" }
-          },
-          {
             "id": "awake",
             "type": "keepAwake",
             "text": "{{#active}}Awake {{remaining}}{{/active}}{{^active}}Keep awake{{/active}}",
@@ -104,7 +91,7 @@
           }
         ]
       },
-      { "id": "app", "type": "frontApplication", "style": { "fontWeight": "semibold" } }
+      { "id": "app", "type": "frontApplication", "frontApplication": { "showIcon": true }, "style": { "fontWeight": "semibold" } }
     ],
     "center": [
       {

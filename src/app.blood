@@ -6,7 +6,7 @@ pub struct App {
     config: Configuration
     config_error: Option<str> = .None
     action_error: Option<str> = .None
-    front_application: str
+    front_application: FrontApplication
     /// What each item shows, by position.
     looks: Vec<Look> = []
     commands: Vec<CommandRun> = []
@@ -84,7 +84,7 @@ priv const SPACES_DELAY_NS: u64 = 50_000_000
 priv const SPACES_RETRY_NS: u64 = 100_000_000
 priv const SPACES_RETRIES: u64 = 3
 
-pub fn App.new(path: str, front_application: str) -> App needs {
+pub fn App.new(path: str, front_application: FrontApplication) -> App needs {
     Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock, std.sys.Fs,
 } fails { ConfigError } {
     let config = Configuration.decode(std.bytes.of_str(DEFAULT_CONFIG))?
@@ -204,9 +204,20 @@ priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar, std.sys.Clock } {
             looks.push(Look {})
             continue
         }
-        looks.push(present(item, app.reading_of(item)))
+        let look = present(item, app.reading_of(item))
+        look.menu = app.menu_of(item)
+        looks.push(look)
     }
     looks
+}
+
+/// The item's context menu. It follows the timer itself, even when the item holds its value.
+priv fn App.menu_of(app: App, item: Item) -> Vec<MenuEntry> {
+    let status: Option<TimerStatus> = if app.pomodoro is .Some(timer) { .Some(timer.status) } else { .None }
+    [
+        MenuEntry { title: choice.title.clone(), enabled: choice.during.is_none() || choice.during == status }
+        for choice in item.choices()
+    ]
 }
 
 priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
@@ -232,7 +243,7 @@ priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar, std.sys.Clo
 /// The item's latest reading, whatever its refresh policy. A live clock has none, meaning now.
 priv fn App.live(app: App, item: Item) -> Reading {
     match item.kind {
-        .FrontApplication => if app.front_application.is_empty() { .None } else { .Text(app.front_application.clone()) }
+        .FrontApplication => if app.front_application.name.is_empty() { .None } else { .Application(app.front_application.clone()) }
         .Popup => .Text(item.id.clone())
         .Command => {
             for run in app.commands {
@@ -276,8 +287,8 @@ priv fn App.live(app: App, item: Item) -> Reading {
     }
 }
 
-pub fn App.set_front_application(mut app: App, name: str) needs { Bar, std.sys.Clock } {
-    app.front_application = name.clone()
+pub fn App.set_front_application(mut app: App, front: FrontApplication) needs { Bar, std.sys.Clock } {
+    app.front_application = front.clone()
     // Full-screen applications have Spaces of their own.
     app.spaces_changed()
     app.fill_snapshots()
@@ -853,15 +864,7 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
     let opens = true
     if index < app.config.items.len() {
         let item = app.config.items[index].clone()
-        if item.click_action() is .Some(action) {
-            app.action_error = match action.kind {
-                .Pomodoro => app.control_pomodoro(action.value)
-                .KeepAwake => if parse_keep_awake(action.value) is .Some(wanted) { app.control_keep_awake(wanted) } else { .None }
-                .Microphone => app.control_microphone(action.value)
-                .InputSource => app.switch_input_source(action.value == "next")
-                _ => run_action(action)
-            }
-        }
+        if item.click_action() is .Some(action) { app.act(action) }
         opens = item.opens_popup()
     }
     if opens && !was_open {
@@ -869,6 +872,25 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
         app.popup_display = display
     }
     if !app.open.is_empty() { app.render() }
+}
+
+/// Runs what was chosen from an item's context menu.
+pub fn App.choose(mut app: App, index: u64, entry: u64, generation: u32) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if generation != app.generation || index >= app.config.items.len() { return }
+    let choices = app.config.items[index].choices()
+    if entry >= choices.len() { return }
+    app.act(choices[entry].action.clone())
+    if !app.open.is_empty() { app.render() }
+}
+
+priv fn App.act(mut app: App, action: Action) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    app.action_error = match action.kind {
+        .Pomodoro => app.control_pomodoro(action.value)
+        .KeepAwake => if parse_keep_awake(action.value) is .Some(wanted) { app.control_keep_awake(wanted) } else { .None }
+        .Microphone => app.control_microphone(action.value)
+        .InputSource => app.switch_input_source(action.value == "next")
+        _ => run_action(action)
+    }
 }
 
 /// Answers every command except `stop`, which the caller handles.

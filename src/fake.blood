@@ -51,7 +51,7 @@ pub layer Bar: sbar.Bar, Control {
     }
     fn screens() -> Vec<sbar.Screen> { state.with_mutex { mut s => s.screens.clone() } }
     fn measure(content: sbar.Content) -> sbar.Size {
-        let symbol = if content.symbol.is_empty() { 0.0 } else { 16.0 }
+        let symbol = if content.symbol.is_empty() && content.icon == 0 { 0.0 } else { 16.0 }
         sbar.Size { width: content.text.len().to_f64() * 10.0 + symbol, height: 16.0 }
     }
     fn render(panel: sbar.Panel) {

@@ -6,10 +6,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5, EVENT_SPACES = 6 };
+enum { EVENT_CLICK = 1, EVENT_SCREENS = 2, EVENT_MISS = 3, EVENT_SLEEP = 4, EVENT_WAKE = 5, EVENT_SPACES = 6,
+    EVENT_MENU = 7 };
 
 /// Matches `Packet` in bar.blood.
-typedef struct { uint32_t kind, display, depth, index, generation; } Packet;
+typedef struct { uint32_t kind, display, depth, index, generation, entry; } Packet;
 
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
@@ -149,9 +150,44 @@ static NSImage *symbolImage(NSDictionary *content) {
     return systemSymbol(content[@"symbol"], [content[@"symbol_size"] doubleValue], content[@"symbol_weight"]);
 }
 
+@interface SbarIcon : NSObject
+@property NSRunningApplication *app;
+@property NSImage *image;
+@end
+@implementation SbarIcon
+@end
+
+/// The icon of the application `content` names by process, or nil. It is kept after the application
+/// quits, since an item can hold on to its value.
+static NSImage *applicationIcon(NSDictionary *content) {
+    static NSMutableDictionary<NSNumber *, SbarIcon *> *icons;
+    NSNumber *pid = content[@"icon"];
+    if (pid.intValue <= 0) return nil;
+    SbarIcon *known = icons[pid];
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
+    // macOS reuses process identifiers.
+    if (known && (!app || [known.app isEqual:app])) return known.image;
+    if (!app.icon) return nil;
+    if (!icons) icons = [NSMutableDictionary dictionary];
+    if (icons.count >= 32) {
+        for (NSNumber *old in icons.allKeys) {
+            if (icons[old].app.terminated) [icons removeObjectForKey:old];
+        }
+    }
+    known = [SbarIcon new];
+    known.app = app;
+    known.image = app.icon;
+    icons[pid] = known;
+    return known.image;
+}
+
 static NSSize ceiled(NSSize size) { return NSMakeSize(ceil(size.width), ceil(size.height)); }
 
 static NSSize symbolSize(NSDictionary *content) {
+    if (applicationIcon(content)) {
+        double side = ceil([content[@"font_size"] doubleValue]);
+        return NSMakeSize(side, side);
+    }
     NSAttributedString *text = glyph(content, NSColor.labelColor);
     return text ? ceiled(text.size) : ceiled(symbolImage(content).size);
 }
@@ -184,6 +220,7 @@ static NSRect rectOf(NSDictionary *value) {
 /// The `index` of an item, or -1.
 @property NSInteger hovered, pressed;
 - (void)click:(NSInteger)index;
+- (void)showMenu:(NSDictionary *)item at:(NSPoint)point;
 @end
 
 @implementation SbarElement
@@ -191,6 +228,22 @@ static NSRect rectOf(NSDictionary *value) {
     if (![self.item[@"interactive"] boolValue]) return NO;
     [self.view click:[self.item[@"index"] integerValue]];
     return YES;
+}
+
+- (BOOL)accessibilityPerformShowMenu {
+    if (![self.item[@"menu"] count]) return NO;
+    NSRect frame = rectOf(self.item[@"frame"]);
+    // An open menu blocks, and the caller waits for an answer.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.view showMenu:self.item at:NSMakePoint(NSMinX(frame), NSMaxY(frame))];
+    });
+    return YES;
+}
+
+- (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {
+    if (selector == @selector(accessibilityPerformPress)) return [self.item[@"interactive"] boolValue];
+    if (selector == @selector(accessibilityPerformShowMenu)) return [self.item[@"menu"] count] > 0;
+    return [super isAccessibilitySelectorAllowed:selector];
 }
 @end
 
@@ -228,17 +281,23 @@ static NSRect rectOf(NSDictionary *value) {
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
 }
 
-- (NSInteger)itemAt:(NSPoint)point {
-    for (NSDictionary *item in self.panel[@"items"]) {
-        if ([item[@"interactive"] boolValue] && NSPointInRect(point, rectOf(item[@"frame"]))) {
-            return [item[@"index"] integerValue];
-        }
+/// The innermost item at `point` that takes clicks, or has a menu, or either. Children follow their group.
+- (NSDictionary *)itemAt:(NSPoint)point clicks:(BOOL)clicks menu:(BOOL)menu {
+    for (NSDictionary *item in [self.panel[@"items"] reverseObjectEnumerator]) {
+        BOOL wanted = (clicks && [item[@"interactive"] boolValue]) || (menu && [item[@"menu"] count]);
+        if (wanted && NSPointInRect(point, rectOf(item[@"frame"]))) return item;
     }
-    return -1;
+    return nil;
+}
+
+- (NSInteger)buttonAt:(NSPoint)point {
+    NSDictionary *item = [self itemAt:point clicks:YES menu:NO];
+    return item ? [item[@"index"] integerValue] : -1;
 }
 
 - (void)updateHover:(NSPoint)point {
-    NSInteger next = NSPointInRect(point, self.bounds) ? [self itemAt:point] : -1;
+    NSDictionary *item = NSPointInRect(point, self.bounds) ? [self itemAt:point clicks:YES menu:YES] : nil;
+    NSInteger next = item ? [item[@"index"] integerValue] : -1;
     if (next == self.hovered) return;
     self.hovered = next;
     self.needsDisplay = YES;
@@ -249,14 +308,49 @@ static NSRect rectOf(NSDictionary *value) {
 - (void)mouseEntered:(NSEvent *)event { [self updateHover:[self pointOf:event]]; }
 - (void)mouseExited:(NSEvent *)event { [self updateHover:NSMakePoint(-1, -1)]; }
 
+- (void)miss { post((Packet){.kind = EVENT_MISS, .depth = [self.panel[@"depth"] unsignedIntValue]}); }
+
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint point = [self pointOf:event];
+    NSDictionary *item = [self itemAt:point clicks:NO menu:YES];
+    if (item) [self showMenu:item at:point];
+    else [self miss];
+}
+
+/// Returns once the menu closes. The app does nothing else meanwhile.
+- (void)showMenu:(NSDictionary *)item at:(NSPoint)point {
+    NSMenu *menu = [NSMenu new];
+    menu.autoenablesItems = NO;
+    for (NSDictionary *entry in item[@"menu"]) {
+        NSMenuItem *line = [menu addItemWithTitle:entry[@"title"] action:@selector(choose:) keyEquivalent:@""];
+        line.target = self;
+        line.tag = menu.numberOfItems - 1;
+        line.enabled = [entry[@"enabled"] boolValue];
+        line.representedObject = @[ item[@"index"], self.panel[@"generation"] ];
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:point inView:self];
+    // The menu took any mouse movement.
+    [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
+}
+
+- (void)choose:(NSMenuItem *)line {
+    NSArray<NSNumber *> *from = line.representedObject;
+    post((Packet){.kind = EVENT_MENU, .index = from[0].unsignedIntValue, .entry = (uint32_t)line.tag,
+                  .generation = from[1].unsignedIntValue});
+}
+
 - (void)mouseDown:(NSEvent *)event {
-    self.pressed = [self itemAt:[self pointOf:event]];
-    if (self.pressed < 0) post((Packet){.kind = EVENT_MISS, .depth = [self.panel[@"depth"] unsignedIntValue]});
+    if (event.modifierFlags & NSEventModifierFlagControl) {
+        [self rightMouseDown:event];
+        return;
+    }
+    self.pressed = [self buttonAt:[self pointOf:event]];
+    if (self.pressed < 0) [self miss];
     self.needsDisplay = YES;
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    NSInteger released = [self itemAt:[self pointOf:event]];
+    NSInteger released = [self buttonAt:[self pointOf:event]];
     if (released >= 0 && released == self.pressed) [self click:released];
     self.pressed = -1;
     self.needsDisplay = YES;
@@ -272,6 +366,12 @@ static NSRect rectOf(NSDictionary *value) {
 
 - (void)drawSymbol:(NSDictionary *)content at:(NSPoint)origin size:(NSSize)size tint:(NSColor *)tint {
     NSRect frame = {origin, size};
+    NSImage *icon = applicationIcon(content);
+    if (icon) {
+        [icon drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                fraction:1 respectFlipped:YES hints:nil];
+        return;
+    }
     NSAttributedString *text = glyph(content, tint);
     if (text) {
         [text drawInRect:frame];

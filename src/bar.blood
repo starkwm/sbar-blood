@@ -28,6 +28,9 @@ pub struct Content {
     pub symbol_size: f64 = 13.0
     pub symbol_weight: str = "regular"
     pub symbol_right: bool = false
+    /// The process whose application icon is drawn in place of the symbol, or 0. The symbol stands in
+    /// when macOS has no icon for it.
+    pub icon: i32 = 0
     pub font_family: str = ""
     pub font_size: f64 = 13.0
     pub font_weight: str = "regular"
@@ -54,6 +57,10 @@ pub struct Screen {
     pub notch: Frame = Frame {}
 }
 
+/// One line of a context menu.
+@derive(Eq, Show, std.Json)
+pub struct MenuEntry { pub title: str, pub enabled: bool }
+
 /// One drawn item, in top-left panel coordinates. Colors are hex; empty means the default.
 @derive(Eq, std.Json)
 pub struct Node {
@@ -74,6 +81,8 @@ pub struct Node {
     pub divider: bool
     /// Only a background: its children follow as nodes of their own.
     pub group: bool
+    /// Shown on a right-click, unless empty.
+    pub menu: Vec<MenuEntry> = []
 }
 
 @derive(Eq, std.Json)
@@ -134,6 +143,8 @@ pub enum BarEvent {
     Clicked { display: u32, depth: u64, index: u64, generation: u32 }
     /// A click that hit no item. Popovers deeper than `depth` should close.
     Missed { depth: u64 }
+    /// The entry of the item's `menu` that was chosen, by position.
+    Chosen { index: u64, entry: u64, generation: u32 }
     ScreensChanged
     /// The Mac is about to sleep.
     Sleeping
@@ -178,7 +189,7 @@ pub service Bar {
 
 /// Matches `Packet` in shim.m.
 @repr(C) @derive(Copy)
-pub struct Packet { kind: u32 = 0, display: u32 = 0, depth: u32 = 0, index: u32 = 0, generation: u32 = 0 }
+pub struct Packet { kind: u32 = 0, display: u32 = 0, depth: u32 = 0, index: u32 = 0, generation: u32 = 0, entry: u32 = 0 }
 
 pub extern service AppKit {
     fn start() -> i32 = "sbar_start"
@@ -231,6 +242,7 @@ pub layer Bar.Live: Bar needs { AppKit } {
             4 => .Some(.Sleeping)
             5 => .Some(.Woke)
             6 => .Some(.SpacesChanged)
+            7 => .Some(.Chosen { index: packet.index.to_u64(), entry: packet.entry.to_u64(), generation: packet.generation })
             _ => .None
         }
     }

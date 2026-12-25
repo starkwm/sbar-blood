@@ -27,6 +27,15 @@ pub enum ActionKind { Command, Url, Application, Pomodoro, KeepAwake, Microphone
 @derive(Eq, Show)
 pub struct Action { pub kind: ActionKind, pub value: str }
 
+/// An entry in an item's context menu.
+@derive(Eq, Show)
+pub struct Choice {
+    pub title: str
+    pub action: Action
+    /// Set when the entry works only while the timer is like this.
+    pub during: Option<TimerStatus> = .None
+}
+
 @derive(Eq, Show)
 pub struct Symbol { pub name: str, pub font: str = "", pub size: Option<f64> = .None }
 
@@ -330,6 +339,7 @@ pub enum Settings {
     KeepAwake(KeepAwakeSettings)
     Privacy(PrivacySettings)
     InputSource(InputSourceSettings)
+    FrontApplication { show_icon: bool }
     Vpn(VpnSettings)
     Thermal(ThermalSettings)
 }
@@ -393,6 +403,7 @@ pub struct Item {
     pub priority: i64 = 0
     pub style: ItemStyle = ItemStyle {}
     pub action: Option<Action> = .None
+    pub secondary_action: Option<Action> = .None
     pub refresh: Option<Refresh> = .None
     pub settings: Settings = .None
     /// Text shown in a popover when the item is clicked.
@@ -430,6 +441,37 @@ pub fn Item.click_action(item: Item) -> Option<Action> {
         _ => return .None
     }
     .Some(Action { kind, value: "toggle" })
+}
+
+/// What a right-click offers: the item's own controls, then its secondary action.
+pub fn Item.choices(item: Item) -> Vec<Choice> {
+    let choices: Vec<Choice> = match item.kind {
+        .Pomodoro => [
+            Choice { title: "Start", action: Action { kind: .Pomodoro, value: "start" }, during: .Some(.Ready) }
+            Choice { title: "Pause", action: Action { kind: .Pomodoro, value: "pause" }, during: .Some(.Running) }
+            Choice { title: "Resume", action: Action { kind: .Pomodoro, value: "resume" }, during: .Some(.Paused) }
+            Choice { title: "Skip phase", action: Action { kind: .Pomodoro, value: "skip" } }
+            Choice { title: "Reset cycle", action: Action { kind: .Pomodoro, value: "reset" } }
+        ]
+        .KeepAwake => [
+            Choice { title: "Keep awake", action: Action { kind: .KeepAwake, value: "start" } }
+            Choice { title: "Keep awake for 1 hour", action: Action { kind: .KeepAwake, value: "start:1h" } }
+            Choice { title: "Allow sleep", action: Action { kind: .KeepAwake, value: "stop" } }
+        ]
+        .Microphone => [
+            Choice { title: "Mute microphone", action: Action { kind: .Microphone, value: "mute" } }
+            Choice { title: "Unmute microphone", action: Action { kind: .Microphone, value: "unmute" } }
+        ]
+        .InputSource => [
+            Choice { title: "Next input source", action: Action { kind: .InputSource, value: "next" } }
+            Choice { title: "Previous input source", action: Action { kind: .InputSource, value: "previous" } }
+        ]
+        _ => []
+    }
+    if item.secondary_action is .Some(action) {
+        choices.push(Choice { title: "Run secondary action", action: action.clone() })
+    }
+    choices
 }
 
 /// Whether the item and everything it is nested in are enabled.
@@ -697,8 +739,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "secondaryAction", "plugin", "frontApplication", "yabai", "aerospace", "reminders", "calendar", "mail",
-        "agentActivity",
+        "plugin", "yabai", "aerospace", "reminders", "calendar", "mail", "agentActivity",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -714,7 +755,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     for key in [
         "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
         "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake", "privacy", "inputSource",
-        "vpn", "thermal",
+        "vpn", "thermal", "frontApplication",
     ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
@@ -754,7 +795,8 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         time_zone: time_zone ?? ""
         priority: priority.to_i64()
         style: decode_style(value, path, "style")?
-        action: decode_action(value, path)?
+        action: decode_action(value, path, "primaryAction")?
+        secondary_action: decode_action(value, path, "secondaryAction")?
         refresh: decode_refresh(value, path)?
         settings: decode_settings(value, path, kind)?
         popup: string(value, path, "popup")?
@@ -911,6 +953,7 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .InputSource => ("inputSource", [])
         .Vpn => ("vpn", ["showName", "showLabel", "labels"])
         .Thermal => ("thermal", [])
+        .FrontApplication => ("frontApplication", [])
         _ => return .None
     }
     let path = "$item_path.$key"
@@ -950,6 +993,7 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .InputSource => .InputSource(decode_input_source(value, path)?)
         .Vpn => .Vpn(decode_vpn(value, path)?)
         .Thermal => .Thermal(decode_thermal(value, path)?)
+        .FrontApplication => .FrontApplication { show_icon: boolean(value, path, "showIcon")? ?? false }
         _ => .Command(decode_command(value, path)?)
     }
 }
@@ -1319,9 +1363,9 @@ priv fn decode_space_name(value: std.json.Value, path: str) -> SpaceName fails {
     .Symbol(symbol)
 }
 
-priv fn decode_action(item: std.json.Value, item_path: str) -> Option<Action> fails { ConfigError } {
-    let .Some(value) = child(item, "primaryAction") else { return .None }
-    let path = "$item_path.primaryAction"
+priv fn decode_action(item: std.json.Value, item_path: str, key: str) -> Option<Action> fails { ConfigError } {
+    let .Some(value) = child(item, key) else { return .None }
+    let path = "$item_path.$key"
     require_object(value, path)?
     let kind = match string(value, path, "kind")? {
         .Some("command") => ActionKind.Command

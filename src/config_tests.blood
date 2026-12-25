@@ -21,7 +21,8 @@ test "decode reads comments, styles, symbols and actions" {
     "theme": {"background": "#112233", "itemStyle": {"fontSize": 14}},
     "items": {"right": [
         {"id": "a", "type": "text", "text": "Hi", "symbol": {"glyph": "x", "font": "F", "size": 20},
-         "primaryAction": {"kind": "url", "value": "https://example.com"}},
+         "primaryAction": {"kind": "url", "value": "https://example.com"},
+         "secondaryAction": {"kind": "command", "value": "true"}},
     ]},
 }
 """))?
@@ -33,6 +34,7 @@ test "decode reads comments, styles, symbols and actions" {
         assert config.items[0].section == .Right
         assert config.items[0].symbol == .Some(Symbol { name: "x", font: "F", size: .Some(20.0) })
         assert config.items[0].action == .Some(Action { kind: .Url, value: "https://example.com" })
+        assert config.items[0].secondary_action == .Some(Action { kind: .Command, value: "true" })
     }
 }
 
@@ -48,6 +50,10 @@ test "decode names the setting that is wrong" {
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"style\":{\"tint\":\"red\"}}")
             == "items.left[0].style.tint: Use #RRGGBB or #RRGGBBAA."
         assert item_error("{\"id\":\"a\",\"type\":\"datetime\",\"timeZone\":\"Mars\"}").starts_with("items.left[0].timeZone:")
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"secondaryAction\":{\"kind\":\"pomodoro\",\"value\":\"stop\"}}")
+            == "items.left[0].secondaryAction.value: Expected start, pause, resume, toggle, reset, or skip."
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"frontApplication\":{}}")
+            == "items.left[0]: Widget settings must match the item type."
     }
 }
 

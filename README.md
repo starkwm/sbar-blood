@@ -51,7 +51,9 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
-- **Clicks:** `primaryAction` with `command`, `url`, `application`, `pomodoro`, `keepAwake`, `microphone` or `inputSource`
+- **Clicks:** `primaryAction`, and `secondaryAction` in the right-click menu, with `command`, `url`, `application`, `pomodoro`, `keepAwake`, `microphone` or `inputSource`
+- **Menus:** `pomodoro`, `keepAwake`, `microphone` and `inputSource` items list their controls on a right-click
+- **Front application:** its name, and its icon with `showIcon`
 - **Commands:** `start`, `validate`, `query`, `trigger`, `pomodoro`, `keep-awake`, `microphone`, `reload` and `stop`
 
 ## Differences from sbar
@@ -63,7 +65,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
 - A `cpu` or `throughput` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
-- `pomodoro`, `keepAwake`, `microphone` and `inputSource` items have no context menu. Give other items actions for the rest, as the example does for skip and reset.
+- While a right-click menu is open, the bar does not update or answer commands.
 - A `spacer` inside a `group` keeps its minimum width.
 
 ## Development

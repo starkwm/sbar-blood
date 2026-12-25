@@ -2,7 +2,7 @@
 namespace sbar
 
 /// A measured item. `size` is its content without padding.
-priv struct Placed { index: u64, width: f64, size: Size, content: Content, label: str, style: ItemStyle, children: Vec<Placed> = [] }
+priv struct Placed { index: u64, width: f64, size: Size, content: Content, label: str, style: ItemStyle, menu: Vec<MenuEntry>, children: Vec<Placed> = [] }
 
 /// The item's height with padding.
 priv fn Placed.height(p: Placed) -> f64 { p.size.height + (p.style.vertical_padding ?? 0.0) * 2.0 }
@@ -271,7 +271,7 @@ priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, loo
     }
     let natural = size.width + (style.horizontal_padding ?? 0.0) * 2.0
     let width = style.width ?? natural.max(style.min_width ?? 0.0)
-    .Some(Placed { index, width, size, content, label: look.label.clone(), style, children })
+    .Some(Placed { index, width, size, content, label: look.label.clone(), style, menu: look.menu.clone(), children })
 }
 
 priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, looks: Vec<Look>) -> Vec<Placed> needs { Bar } {
@@ -295,6 +295,7 @@ priv fn content_of(item: Item, style: ItemStyle, look: Look) -> Content {
         symbol_size: size
         symbol_weight: own(first(style.symbol_font_weight, style.font_weight), "regular")
         symbol_right: item.symbol_right
+        icon: look.icon
         font_family: own(style.font_family, "")
         font_size: size
         font_weight: own(style.font_weight, "regular")
@@ -339,6 +340,7 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
         interactive: item.kind != .Group && (item.click_action().is_some() || item.opens_popup())
         divider: item.kind == .Divider
         group: item.kind == .Group
+        menu: entry.menu.clone()
     })
 
     let spare = at_least_zero(inner.width - entry.size.width)

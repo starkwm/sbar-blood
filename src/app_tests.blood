@@ -12,7 +12,7 @@ priv fn start(front: str) -> App needs {
     Bar, Shell, Sensors, skylight.spaces.Spaces, skylight.fake.Control, std.sys.Clock, std.sys.Fs,
 } fails { ConfigError } {
     show_spaces([(1, false)], 1)
-    App.new(PATH, front)?
+    App.new(PATH, FrontApplication { name: front.clone(), pid: 1 })?
 }
 
 /// Puts Spaces, as an ID and whether it is full screen, on the only display.
@@ -287,8 +287,8 @@ test "interval and manual items keep their value until refreshed" {
 """)?
         let app = start("")?
         // Nothing was in front yet, so the first application counts as the first value.
-        app.set_front_application("Mail")
-        app.set_front_application("Notes")
+        app.set_front_application(FrontApplication { name: "Mail", pid: 2 })
+        app.set_front_application(FrontApplication { name: "Notes", pid: 3 })
         advance(59 * SECOND)
         app.run_due()
         assert labels() == ["at 0", "In Mail", "Notes"]
@@ -814,5 +814,50 @@ test "privacy, VPN and thermal items follow changes, and are watched only while 
         write_items("{\"id\":\"x\",\"type\":\"text\",\"text\":\"x\"}")?
         app.reload()
         assert fake.SensorControl.watched() == Watched {}
+    }
+}
+
+/// What the second item's menu lets you choose.
+priv fn usable() -> Vec<str> needs { fake.Control } {
+    [entry.title.clone() for entry in fake.Control.panels()[0].items[1].menu if entry.enabled]
+}
+
+test "a right-click offers the item's controls and its secondary action" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("""
+{"id": "p", "type": "popup", "text": "p", "children": [{"id": "s", "type": "spaces", "secondaryAction": {"kind": "url", "value": "file:///etc"}}]},
+{"id": "t", "type": "pomodoro", "text": "", "refresh": {"mode": "manual"}, "secondaryAction": {"kind": "url", "value": "https://a.example"}}
+""")?
+        let app = start("")?
+        assert usable() == ["Start", "Skip phase", "Reset cycle", "Run secondary action"]
+        app.choose(2, 0, app.generation)
+        // The menu follows the timer, though the item holds its value.
+        assert usable() == ["Pause", "Skip phase", "Reset cycle", "Run secondary action"]
+
+        app.choose(2, 5, app.generation - 1)
+        app.choose(2, 6, app.generation)
+        assert fake.Control.opened().is_empty()
+        app.choose(2, 5, app.generation)
+        assert fake.Control.opened() == ["https://a.example"]
+
+        app.click(1, 0, 0, app.generation)
+        assert [entry.title.clone() for entry in fake.Control.popups()[0].items[0].menu] == ["Run secondary action"]
+        app.choose(1, 0, app.generation)
+        assert fake.Control.popups()[0].error == "Invalid URL action."
+    }
+}
+
+test "an application's icon changes with its name, when shown" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("""
+{"id": "icon", "type": "frontApplication", "text": "", "frontApplication": {"showIcon": true}},
+{"id": "held", "type": "frontApplication", "frontApplication": {"showIcon": true}, "refresh": {"mode": "manual"}},
+{"id": "plain", "type": "frontApplication"},
+{"id": "without", "type": "frontApplication", "text": "{{^name}}{{symbol}}{{/name}}{{name}}", "frontApplication": {"showIcon": true}}
+""")?
+        let app = start("Mail")?
+        app.set_front_application(FrontApplication { name: "Notes", pid: 3 })
+        assert [(node.content.text.clone(), node.content.icon) for node in fake.Control.panels()[0].items]
+            == [("", 3), ("Mail", 1), ("Notes", 0), ("Notes", 0)]
     }
 }

@@ -56,8 +56,8 @@ pub fn run_daemon(path: str) needs {
     }
 
     let front = match macos.apps.Apps.frontmost() {
-        .Some(app) => app.name.clone()
-        .None => ""
+        .Some(app) => FrontApplication { name: app.name.clone(), pid: app.pid }
+        .None => FrontApplication {}
     }
     let app = try { App.new(path, front)? } catch { e => fail DaemonError { message: e.message.clone() } }
     report(app)
@@ -71,6 +71,7 @@ pub fn run_daemon(path: str) needs {
         while Bar.next_event() is .Some(event) {
             match event {
                 .Clicked { display, depth, index, generation } => app.click(display, depth, index, generation)
+                .Chosen { index, entry, generation } => app.choose(index, entry, generation)
                 .Missed { depth } => app.close_popups(depth)
                 .ScreensChanged => {
                     app.spaces_changed()
@@ -95,7 +96,7 @@ pub fn run_daemon(path: str) needs {
         let next = try { macos.loop.MainLoop.next(l, .None)? } catch { e => fail loop_error(e) }
         let .Some(event) = next else { break }
         match event {
-            .App(.Activated(front)) => app.set_front_application(front.name)
+            .App(.Activated(front)) => app.set_front_application(FrontApplication { name: front.name.clone(), pid: front.pid })
             .App(.Quit(old)) => app.application_quit(old.bundle_id ?? "")
             .Timer(id) if id == TICK => {
                 app.update()

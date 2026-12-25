@@ -7,6 +7,8 @@ pub struct Look {
     /// What VoiceOver reads.
     pub label: str = ""
     pub symbol: Option<Symbol> = .None
+    /// The process whose application icon replaces the symbol, or 0.
+    pub icon: i32 = 0
     /// Replaces the style's tint.
     pub tint: Option<str> = .None
     pub hidden: bool = false
@@ -14,7 +16,13 @@ pub struct Look {
     pub spans: Vec<Span> = []
     /// Set for an item that looks different on each display; `on_display` works out the rest.
     pub spaces: Option<skylight.types.SpaceSnapshot> = .None
+    /// What a right-click offers.
+    pub menu: Vec<MenuEntry> = []
 }
+
+/// The application in front. The name is empty when there is none.
+@derive(Eq, Show)
+pub struct FrontApplication { pub name: str = "", pub pid: i32 = 0 }
 
 @derive(Copy, Eq, Show)
 pub enum CommandStatus { Running, Success, Failure }
@@ -41,6 +49,7 @@ pub enum Reading {
     /// Nothing yet.
     None
     Text(str)
+    Application(FrontApplication)
     /// Milliseconds since 1970.
     Time(i64)
     Command(CommandState)
@@ -85,7 +94,7 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     let entries: Vec<Entry> = []
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
-        .None => false
+        .None | .FrontApplication { .. } => false
         .Command(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) => true
         _ => reading != .None
     }
@@ -164,9 +173,18 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         } else {
             present_missing(item)
         }
+        .FrontApplication { show_icon } => {
+            let front = if reading is .Application(found) { found.clone() } else { FrontApplication {} }
+            fields.push(Field { name: "name", value: front.name.clone() })
+            Look {
+                text: front.name.clone()
+                label: front.name.clone()
+                symbol: item.symbol.clone()
+                icon: if show_icon { front.pid } else { 0 }
+            }
+        }
         .None | .Spaces(_) | .Throughput(_) => {
             let text = if reading is .Text(found) { found.clone() } else { "" }
-            fields.push(Field { name: "name", value: text.clone() })
             Look { text: text.clone(), label: text, symbol: item.symbol.clone() }
         }
     }
@@ -174,7 +192,10 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
 
     fields.push(Field { name: "value", value: look.text.clone() })
     let rendered = template.render_list(fields, false, entries)
-    if template.has_symbol() && !rendered.symbol { look.symbol = .None }
+    if template.has_symbol() && !rendered.symbol {
+        look.symbol = .None
+        look.icon = 0
+    }
     if !described { look.label = rendered.text.clone() }
     look.text = rendered.text.clone()
     look
@@ -184,7 +205,9 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
 pub fn Look.on_display(look: Look, item: Item, uuid: str) -> Look {
     let .Some(snapshot) = look.spaces else { return look.clone() }
     let .Spaces(settings) = item.settings else { return look.clone() }
-    present_spaces(item, settings, snapshot, uuid)
+    let shown = present_spaces(item, settings, snapshot, uuid)
+    shown.menu = look.menu.clone()
+    shown
 }
 
 priv fn present_missing(item: Item) -> Look { Look { text: "—", label: "—", symbol: item.symbol.clone() } }
