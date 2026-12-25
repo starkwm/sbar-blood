@@ -35,6 +35,12 @@ pub struct App {
     /// What each player last announced, the most recent last.
     players: Vec<Playback> = []
     weather: Vec<WeatherWatch> = []
+    /// One for each window manager whose workspaces an item shows.
+    workspaces: Vec<WorkspaceWatch> = []
+    /// What agents have reported, while an item shows it.
+    agents: Option<AgentStore> = .None
+    /// `agents` as items show it.
+    agent_activity: AgentActivity = AgentActivity { sessions: [], now_ms: 0 }
     pomodoro: Option<Pomodoro> = .None
     /// When the timer next shows another second.
     pomodoro_due: Option<u64> = .None
@@ -136,6 +142,7 @@ priv fn App.apply(mut app: App, config: Configuration) needs { Bar, Shell, Senso
     app.config = config.clone()
     app.emit(RuntimeEvent { kind: .Configuration, name: "configuration" })
     app.start_items(previous)
+    app.follow_agents()
     app.report_values()
     app.looks = app.current_looks()
     app.render()
@@ -272,6 +279,7 @@ pub fn App.close_popups(mut app: App, depth: u64) needs { Bar } {
 
 /// Redraws if any item now looks different.
 pub fn App.update(mut app: App) needs { Bar, std.sys.Clock } {
+    app.follow_agents()
     app.report_values()
     let looks = app.current_looks()
     if looks == app.looks { return }
@@ -289,6 +297,7 @@ priv fn App.current_looks(app: App) -> Vec<Look> needs { Bar, std.sys.Clock } {
         }
         let look = present(item, app.reading_of(item))
         look.menu = app.menu_of(item)
+        if item.settings is .AgentActivity(settings) && app.open.contains(index) { look.rows = app.agent_activity.rows(settings) }
         looks.push(look)
     }
     looks
@@ -380,6 +389,13 @@ priv fn App.live(app: App, item: Item) -> Reading {
         .Calendar => if app.calendar is .Some(state) { .Calendar(state.clone()) } else { .None }
         .Reminders => if app.reminders is .Some(state) { .Reminders(state.clone()) } else { .None }
         .Mail => if app.mail is .Some(mail) { .Mail(mail) } else { .None }
+        .Yabai | .Aerospace => {
+            for watch in app.workspaces {
+                if watch.kind == item.kind && watch.state is .Some(state) { return .Workspaces(state.clone()) }
+            }
+            .None
+        }
+        .AgentActivity => if app.agents.is_some() { .AgentActivity(app.agent_activity.clone()) } else { .None }
         _ => .None
     }
 }
@@ -698,6 +714,97 @@ priv fn App.start_weather(mut app: App) needs { Shell, std.sys.Clock } {
     }
 }
 
+/// Asks for the workspaces that items show, carrying on with what is already asked.
+priv fn App.start_workspaces(mut app: App) needs { Bar, Shell, std.sys.Clock } {
+    for watch in app.workspaces {
+        if watch.job != 0 && !app.shows(watch.kind) { Shell.cancel(watch.job) }
+    }
+    let watches: Vec<WorkspaceWatch> = []
+    for kind in [ItemType.Yabai, ItemType.Aerospace] {
+        if !app.shows(kind) { continue }
+        let watch = WorkspaceWatch { kind }
+        for old in app.workspaces {
+            if old.kind == kind { watch = old.clone() }
+        }
+        watches.push(watch)
+    }
+    app.workspaces = move watches
+    for at in 0..app.workspaces.len() {
+        if app.workspaces[at].job == 0 && app.workspaces[at].due.is_none() { app.ask_workspaces(at) }
+    }
+}
+
+priv fn App.ask_workspaces(mut app: App, at: u64) needs { Bar, Shell, std.sys.Clock } {
+    let job = app.next_job()
+    app.workspaces[at].due = .None
+    app.workspaces[at].job = job
+    app.workspaces[at].displays = [screen.uuid.clone() for screen in Bar.screens()]
+    let error = Shell.run(job, app.workspaces[at].script(), false, app.workspaces[at].timeout_ms())
+    if error != 0 { app.hear_workspaces(at, .Exited { code: 1, output: "" }) }
+}
+
+priv fn App.hear_workspaces(mut app: App, at: u64, outcome: Outcome) needs { Bar, std.sys.Clock } {
+    let displays: Vec<str> = [screen.uuid.clone() for screen in Bar.screens()]
+    if !app.workspaces[at].finish(outcome, displays, std.sys.Clock.now()) { return }
+    let waiting = std.mem.take(mut app.workspaces[at].waiting)
+    for snapshot in 0..app.snapshots.len() {
+        if waiting.contains(app.snapshots[snapshot].id) { app.recapture(snapshot) }
+    }
+    app.fill_snapshots()
+}
+
+/// Asks again soon for an item that a trigger refreshes, which takes its next value from the answer.
+priv fn App.refresh_workspaces(mut app: App, event: str) needs { Shell, std.sys.Clock } {
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index].clone()
+        if item.refresh.is_none() || !app.config.is_active(index) || !app.answers(item.id, event) { continue }
+        for watch in mut app.workspaces {
+            if watch.kind != item.kind { continue }
+            if watch.job != 0 { Shell.cancel(watch.job) }
+            watch.job = 0
+            watch.failures = 0
+            watch.due = .Some(std.sys.Clock.now() + TRIGGER_DELAY_NS)
+            if holds_value(item) && !watch.waiting.contains(item.id) { watch.waiting.push(item.id.clone()) }
+        }
+    }
+}
+
+/// Brings what items show of the agents up to date. Without such an item, their sessions are forgotten.
+priv fn App.follow_agents(mut app: App) needs { std.sys.Clock } {
+    let items: Vec<AgentSettings> = []
+    for index in 0..app.config.items.len() {
+        if app.config.items[index].settings is .AgentActivity(settings) && app.config.is_active(index) { items.push(settings.clone()) }
+    }
+    if items.is_empty() {
+        app.agents = .None
+        app.agent_activity = AgentActivity { sessions: [], now_ms: 0 }
+        return
+    }
+    let store = std.mem.take(mut app.agents) ?? AgentStore {}
+    app.agent_activity = store.shown(items, wall_ms())
+    app.agents = .Some(store)
+}
+
+priv fn App.control_agents(mut app: App, arguments: Vec<str>, value: Option<std.json.Value>) -> ipc.message.ControlResponse needs { Bar, std.sys.Clock } {
+    let .Some(store) = std.mem.take(mut app.agents) else { return ipc.message.ControlResponse.failure("No active agentActivity item.") }
+    let now = wall_ms()
+    let response = ipc.message.ControlResponse.success()
+    if arguments == ["report"] && value is .Some(report) {
+        try { store.accept(decode_agent_report(report)?, now)? } catch {
+            ConfigError { message } => { response = ipc.message.ControlResponse.failure(message) }
+        }
+    } else if arguments.len() == 3 && arguments[0] == "dismiss" {
+        store.dismiss(arguments[1], arguments[2])
+    } else if arguments == ["list"] {
+        response = ipc.message.ControlResponse.with_value(store.to_json(now))
+    } else {
+        response = ipc.message.ControlResponse.failure("Expected report with a value, dismiss with a source and session, or list.")
+    }
+    app.agents = .Some(store)
+    app.update()
+    response
+}
+
 priv fn App.fetch_weather(mut app: App, at: u64) needs { Shell, std.sys.Clock } {
     let job = app.next_job()
     app.weather[at].due = .None
@@ -829,6 +936,7 @@ priv fn App.switch_input_source(mut app: App, forward: bool) -> Option<str> need
 priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.start_sensors()
     app.start_weather()
+    app.start_workspaces()
     app.start_pomodoro()
     app.start_keep_awake()
     app.start_plugins(previous)
@@ -965,7 +1073,7 @@ priv fn holds_value(item: Item) -> bool {
     match item.kind {
         .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Countdown | .Weather | .Pomodoro
             | .Spaces | .Bluetooth | .AudioDevice | .Microphone | .KeepAwake | .Privacy | .InputSource
-            | .Vpn | .Thermal | .Calendar | .Reminders | .Mail => {}
+            | .Vpn | .Thermal | .Calendar | .Reminders | .Mail | .Yabai | .Aerospace | .AgentActivity => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -1018,7 +1126,7 @@ priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
     }
 }
 
-/// Shows the result of a command, a plugin or a weather request, and schedules its next run.
+/// Shows the result of a command, a plugin or a request, and schedules its next run.
 pub fn App.finish(mut app: App, report: Report) needs { Bar, Shell, std.sys.Clock } {
     for at in 0..app.plugins.len() {
         if app.plugins[at].job != report.job { continue }
@@ -1030,6 +1138,12 @@ pub fn App.finish(mut app: App, report: Report) needs { Bar, Shell, std.sys.Cloc
         if app.weather[at].job != report.job { continue }
         app.weather[at].finish(report.outcome, std.sys.Clock.now())
         app.fill_snapshots()
+        app.update()
+        return
+    }
+    for at in 0..app.workspaces.len() {
+        if app.workspaces[at].job != report.job { continue }
+        app.hear_workspaces(at, report.outcome)
         app.update()
         return
     }
@@ -1051,6 +1165,7 @@ pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
     let next = earliest(earliest(app.sample_due, app.spaces_due), earliest(app.pomodoro_due, app.keep_awake_due))
     next = earliest(earliest(next, app.mail_due), earliest(app.agenda_due, app.turn_due))
     for watch in app.weather { next = earliest(next, watch.due) }
+    for watch in app.workspaces { next = earliest(next, watch.due) }
     for run in app.commands { next = earliest(next, run.due) }
     for run in app.plugins { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
@@ -1081,6 +1196,9 @@ pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Sp
     for at in 0..app.weather.len() {
         if app.weather[at].due is .Some(due) && due <= now { app.fetch_weather(at) }
     }
+    for at in 0..app.workspaces.len() {
+        if app.workspaces[at].due is .Some(due) && due <= now { app.ask_workspaces(at) }
+    }
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
     }
@@ -1107,8 +1225,9 @@ pub fn App.trigger(mut app: App, event: str, value: Option<std.json.Value> = .No
         app.commands[at].due = .Some(std.sys.Clock.now() + TRIGGER_DELAY_NS)
     }
     for at in 0..app.snapshots.len() {
-        if app.answers(app.snapshots[at].id.clone(), event) { app.recapture(at) }
+        if app.answers(app.snapshots[at].id.clone(), event) && !(app.snapshots[at].reading is .Workspaces(_)) { app.recapture(at) }
     }
+    app.refresh_workspaces(event)
     if plugin_message(event, value) is .Some(line) {
         for run in app.plugins {
             if run.job != 0 { Shell.write(run.job, line) }
@@ -1145,6 +1264,13 @@ priv fn App.stop_items(mut app: App) needs { Shell } {
         watch.job = 0
         watch.due = .None
     }
+    for watch in mut app.workspaces {
+        if watch.job != 0 { Shell.cancel(watch.job) }
+        watch.job = 0
+        watch.due = .None
+        watch.failures = 0
+        watch.waiting.clear()
+    }
     app.commands.clear()
     app.plugins.clear()
     app.snapshots.clear()
@@ -1171,7 +1297,15 @@ pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spa
 
 /// Runs the item's action and toggles its popover. Popovers beyond the clicked one always close.
 pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation: u32) needs { Bar, Sensors, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    if generation != app.generation || index >= app.config.items.len() + SECTIONS.len() || depth > app.open.len() { return }
+    if generation != app.generation || depth > app.open.len() { return }
+    let sessions = app.config.items.len() + SECTIONS.len()
+    if index >= sessions {
+        let .Some(store) = std.mem.take(mut app.agents) else { return }
+        store.dismiss_number(index - sessions)
+        app.agents = .Some(store)
+        app.update()
+        return
+    }
     if depth == 0 && display != app.popup_display { app.close_popups(0) }
     let was_open = depth < app.open.len() && app.open[depth] == index
     app.close_popups(depth)
@@ -1185,6 +1319,8 @@ pub fn App.click(mut app: App, display: u32, depth: u64, index: u64, generation:
     if opens && !was_open {
         app.open.push(index)
         app.popup_display = display
+        // What the popover lists is worked out only while it is open.
+        app.looks = app.current_looks()
     }
     if !app.open.is_empty() { app.render() }
 }
@@ -1262,6 +1398,7 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
             let .Some(session) = app.keep_awake else { return ipc.message.ControlResponse.success() }
             ipc.message.ControlResponse.with_value(session.to_json())
         }
+        "agents" => app.control_agents(request.arguments, request.value)
         "query" => {
             if request.arguments.is_empty() {
                 return ipc.message.ControlResponse.with_value(app.config.source.clone())

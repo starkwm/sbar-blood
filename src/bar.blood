@@ -139,6 +139,8 @@ pub struct Popup {
     /// The size of `items`.
     pub width: f64
     pub height: f64
+    /// How much of `height` shows at once. The rest scrolls.
+    pub visible_height: f64
     pub items: Vec<Node>
 }
 

@@ -14,6 +14,14 @@ Usage: sbar [start] [--config PATH]
        sbar keep-awake (status | start | stop | toggle) [--duration DURATION] [--socket PATH]
        sbar microphone (status | mute | unmute | toggle) [--socket PATH]
        sbar reminders lists
+       sbar agents report --source SOURCE --session ID --run ID --state STATE [--sequence N]
+                          [--replaces RUN] [--title TEXT] [--project TEXT] [--agent NAME] [--host NAME]
+                          [--identity ID] [--heartbeat-seconds N] [--socket PATH]
+       sbar agents report --json (FILE | -) [--socket PATH]
+       sbar agents list [--socket PATH]
+       sbar agents dismiss --source SOURCE --session ID [--socket PATH]
+       sbar agents setup --source (codex | claude | pi) --root DIRECTORY [--remove] [--socket PATH]
+       sbar agents doctor --source (codex | claude | pi) [--socket PATH]
        sbar reload [--socket PATH]
        sbar stop [--socket PATH]
        sbar --version
@@ -30,6 +38,10 @@ pub enum Invocation {
     Validate { config: str }
     /// Prints the lists of reminders, without a running bar.
     ReminderLists
+    /// Sends the agent report in the file at `path`, or on standard input when that is "-".
+    ReportFile { path: str, socket: str }
+    /// Runs the script that connects agents to the bar.
+    Adapter { arguments: Vec<str> }
     Send { request: ipc.message.ControlRequest, socket: str }
 }
 
@@ -41,9 +53,10 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "set", "trigger", "subscribe", "pomodoro", "keep-awake", "microphone", "reminders", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "set", "trigger", "subscribe", "pomodoro", "keep-awake", "microphone", "reminders", "agents", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
+    if command == "agents" { return parse_agents(arguments)? }
     if command == "reminders" {
         if arguments.len == 2 && arguments[1] == "lists" { return .ReminderLists }
         if arguments.len == 2 && (arguments[1] == "--help" || arguments[1] == "-h") { return .Help }
@@ -140,9 +153,103 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
                 arguments: if command == "trigger" { [operands[0].clone()] } else { operands }
                 value: payload
             }
-            socket: socket ?? "${default_directory()}/control.sock"
+            socket: socket ?? default_socket()
         }
     }
+}
+
+priv fn default_socket() -> str needs { std.sys.Env } { "${default_directory()}/control.sock" }
+
+/// Parses `agents`, whose operations take only options.
+priv fn parse_agents(arguments: [str]) -> Invocation needs { std.sys.Env } fails { UsageError } {
+    let operation = if arguments.len > 1 { arguments[1].clone() } else { "" }
+    let allowed: Vec<str> = match operation {
+        "report" => [
+            "source", "session", "run", "state", "sequence", "replaces", "title", "project", "agent", "host", "identity",
+            "heartbeat-seconds", "json",
+        ]
+        "list" => []
+        "dismiss" => ["source", "session"]
+        "setup" => ["source", "root"]
+        "doctor" => ["source"]
+        "--help" | "-h" => return .Help
+        "" => fail UsageError { message: "Missing the agents operation." }
+        _ => fail UsageError { message: "Unknown agents operation '$operation'." }
+    }
+    let given: Vec<Field> = []
+    let remove = false
+    let at: u64 = 2
+    while at < arguments.len {
+        let word = arguments[at].clone()
+        at += 1
+        if word == "--help" || word == "-h" { return .Help }
+        if word == "--remove" && operation == "setup" {
+            remove = true
+            continue
+        }
+        let equals = word.find("=") ?? word.len()
+        let name = if word.starts_with("--") { word[2..equals].clone() } else { "" }
+        if name != "socket" && !allowed.contains(name) { fail UsageError { message: "Unexpected argument '$word'." } }
+        if equals == word.len() {
+            if at >= arguments.len { fail UsageError { message: "Missing value for '--$name'." } }
+            given.push(Field { name, value: arguments[at].clone() })
+            at += 1
+        } else {
+            given.push(Field { name, value: word[equals + 1..word.len()].clone() })
+        }
+    }
+    let path = value_of(given, "socket")
+    let socket = if path.is_empty() { default_socket() } else { expand_home(path) }
+    let file = value_of(given, "json")
+    let required: Vec<str> = match operation {
+        "report" => if file.is_empty() { ["source", "session", "run", "state"] } else { [] }
+        "list" => []
+        _ => allowed.clone()
+    }
+    for name in required {
+        if value_of(given, name).is_empty() { fail UsageError { message: "Missing '--$name'." } }
+    }
+
+    if operation == "setup" || operation == "doctor" {
+        // Hooks run anywhere, so they need the whole path.
+        let words: Vec<str> = [operation.clone(), "--source", value_of(given, "source"), "--socket", absolute(socket)]
+        if operation == "setup" {
+            words.push("--root")
+            words.push(expand_home(value_of(given, "root")))
+        }
+        if remove { words.push("--remove") }
+        return .Adapter { arguments: words }
+    }
+    if !file.is_empty() {
+        if given.len() > (if path.is_empty() { 1 } else { 2 }) { fail UsageError { message: "--json replaces the other report options." } }
+        return .ReportFile { path: file, socket }
+    }
+    let request = ipc.message.ControlRequest { command: "agents", arguments: [operation.clone()] }
+    if operation == "dismiss" {
+        request.arguments.push(value_of(given, "source"))
+        request.arguments.push(value_of(given, "session"))
+    }
+    if operation == "report" {
+        let report = std.json.object()
+        report.push("version", std.json.Value.from_u64(1))
+        report.push("sequence", numeric(given, "sequence")? ?? std.json.Value.from_u64(0))
+        for field in given {
+            if field.name == "socket" || field.name == "sequence" || field.name == "heartbeat-seconds" { continue }
+            report.push(field.name, .Str { value: field.value.clone() })
+        }
+        if numeric(given, "heartbeat-seconds")? is .Some(seconds) { report.push("heartbeatSeconds", seconds) }
+        request.value = .Some(report.finish())
+    }
+    .Send { request, socket }
+}
+
+/// The value of an option that must be a number.
+priv fn numeric(given: Vec<Field>, name: str) -> Option<std.json.Value> fails { UsageError } {
+    let text = value_of(given, name)
+    if text.is_empty() { return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(std.bytes.of_str(text))
+    if parsed is .Some(value) && value.as_f64().is_some() { return parsed }
+    fail UsageError { message: "The value for '--$name' must be a number." }
 }
 
 priv fn default_directory() -> str needs { std.sys.Env } { expand_home("~/.config/sbar") }

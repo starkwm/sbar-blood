@@ -1,7 +1,8 @@
 /// Text templates: `{{field}}`, `{{#field}}..{{/field}}`, `{{^field}}..{{/field}}`, and either
 /// section with `=value`. `{{#workspaces}}..{{/workspaces}}` repeats for every Space and
 /// `{{#transfers}}..{{/transfers}}` for download and upload, `{{#devices}}..{{/devices}}` for every
-/// Bluetooth device and `{{#services}}..{{/services}}` for every VPN service, with `{{#separator}}..{{/separator}}` between them.
+/// Bluetooth device, `{{#services}}..{{/services}}` for every VPN service and `{{#sessions}}..{{/sessions}}` for every
+/// agent's session, with `{{#separator}}..{{/separator}}` between them.
 namespace sbar
 
 @derive(Eq, Show)
@@ -32,7 +33,7 @@ priv const SEPARATOR_USE: str = "Use {{#separator}}...{{/separator}} inside a co
 priv const LIST_USE: str = "Use collections as sections without a comparison. Collection sections cannot nest."
 
 /// Whether the field is a list. No type of item has more than one.
-priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" || name == "devices" || name == "services" }
+priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers" || name == "devices" || name == "services" || name == "sessions" }
 
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
@@ -42,7 +43,7 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
         .Volume => ["value", "id", "symbol", "percentage", "muted", "available", "status"]
         .Network => ["value", "id", "symbol", "status", "connected"]
         .Cpu => ["value", "id", "symbol", "percentage", "available"]
-        .Spaces => [
+        .Spaces | .Yabai | .Aerospace => [
             "value", "id", "symbol", "workspaces", "separator", "name", "index", "workspaceId", "total", "active", "focused",
             "visible", "fullscreen", "available", "first", "last",
         ]
@@ -84,6 +85,11 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
             "value", "id", "symbol", "status", "available", "total", "dueTodayCount", "overdueCount", "upcomingCount", "undatedCount",
             "hasNext", "title", "list", "listId", "dueDate", "dueTime", "due", "allDay", "hasDueDate", "nextStatus", "error",
         ]
+        .AgentActivity => [
+            "value", "id", "symbol", "sessions", "total", "status", "working", "needsInput", "idle", "finished", "failed",
+            "interrupted", "unknown", "source", "session", "run", "agent", "host", "title", "project", "elapsed", "lastReported",
+            "separator", "first", "last", "index",
+        ]
         .Mail => ["value", "id", "symbol", "unreadCount", "status", "available"]
         .Thermal => ["value", "id", "symbol", "status", "nominal", "throttled", "lowPower"]
         _ => ["value", "id", "symbol"]
@@ -111,12 +117,13 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Vpn => ["connected", "connecting", "disconnected", "disconnecting", "unavailable"]
             .Calendar => ["empty", "loading", "ongoing", "unauthorized", "unavailable", "upcoming"]
             .Reminders => ["dueToday", "empty", "loading", "overdue", "unauthorized", "unavailable", "undated", "upcoming"]
+            .AgentActivity => ["failed", "finished", "idle", "interrupted", "needsInput", "unknown", "working"]
             .Mail => ["available", "closed", "unauthorized", "unavailable"]
             .Thermal => ["critical", "fair", "nominal", "serious"]
             _ => []
         }
         "nextStatus" => ["dueToday", "overdue", "undated", "upcoming"]
-        "source" => ["Music", "Spotify"]
+        "source" => if kind == .Media { ["Music", "Spotify"] } else { [] }
         "phase" => ["focus", "longBreak", "shortBreak"]
         "direction" => ["download", "upload"]
         "available" | "charging" | "pluggedIn" | "muted" | "playing" | "stale" | "isDay" | "passed" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
@@ -327,7 +334,7 @@ pub fn Template.has_symbol(template: Template) -> bool {
     false
 }
 
-priv fn value_of(fields: Vec<Field>, name: str) -> str {
+fn value_of(fields: Vec<Field>, name: str) -> str {
     for field in fields {
         if field.name == name { return field.value.clone() }
     }

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "bar": { "height": 36 },
+  "theme": {
+    "background": "#1E1E2EF2",
+    "horizontalPadding": 12,
+    "itemSpacing": 16,
+    "itemStyle": { "tint": "#CDD6F4" }
+  },
+  "items": {
+    "left": [
+      {
+        "id": "yabai",
+        "type": "yabai",
+        "text": "{{#workspaces}}{{name}}{{#separator}} · {{/separator}}{{/workspaces}}{{^workspaces}}{{value}}{{/workspaces}}",
+        "yabai": { "scope": "display", "tints": { "focused": "#A6E3A1", "inactive": "#6C7086" } }
+      }
+    ],
+    "right": [
+      {
+        "id": "aerospace",
+        "type": "aerospace",
+        "text": "{{#workspaces}}{{name}}{{#separator}} · {{/separator}}{{/workspaces}}{{^workspaces}}{{value}}{{/workspaces}}",
+        "aerospace": { "scope": "display", "tints": { "focused": "#A6E3A1", "inactive": "#6C7086" } }
+      }
+    ]
+  }
+}

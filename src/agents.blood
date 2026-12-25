@@ -1,0 +1,391 @@
+/// What agents report of their sessions, and how an `agentActivity` item shows it.
+namespace sbar
+
+/// The states a session can be in, the ones that matter most first.
+pub const AGENT_STATES: [str; 7] = ["needsInput", "failed", "interrupted", "working", "unknown", "idle", "finished"]
+
+/// A report as sent. `session` names a conversation, and `run` one answer in it.
+@derive(Eq, Show)
+pub struct AgentReport {
+    pub source: str
+    pub session: str
+    pub run: str
+    /// Grows with every report of a run.
+    pub sequence: i64
+    /// One of `AGENT_STATES`.
+    pub state: str
+    /// The run that this one follows.
+    pub replaces: Option<str> = .None
+    pub title: Option<str> = .None
+    pub project: Option<str> = .None
+    /// The application the agent runs in, if that is what reports.
+    pub host: Option<str> = .None
+    pub agent: Option<str> = .None
+    /// Shared by the reports of a host and an agent about the same work.
+    pub identity: Option<str> = .None
+    /// The state is unknown once this many seconds pass without a report.
+    pub heartbeat: Option<f64> = .None
+}
+
+/// Times are in milliseconds since 1970.
+@derive(Eq, Show)
+pub struct AgentSession {
+    /// The last report, with what it left out taken from those before.
+    pub report: AgentReport
+    /// The last report as sent.
+    accepted: AgentReport
+    /// Earlier runs, whose late reports are refused.
+    retired: Vec<str>
+    /// Unlike its position, this stays the same.
+    pub number: u64
+    pub started_ms: i64
+    pub reported_ms: i64
+    pub changed_ms: i64
+    pub dismissed: bool = false
+}
+
+@derive(Eq)
+pub struct AgentStore {
+    /// In the order of `id`.
+    pub sessions: Vec<AgentSession> = []
+    last_number: u64 = 0
+}
+
+/// What items show of the sessions at `now_ms`.
+@derive(Eq, Show)
+pub struct AgentActivity { pub sessions: Vec<AgentSession>, pub now_ms: i64 }
+
+/// A session in the item's popover.
+@derive(Eq, Show)
+pub struct AgentRow {
+    /// Its `AgentSession.number`.
+    pub number: u64
+    pub heading: str
+    pub lines: Vec<str>
+    /// These are smaller.
+    pub notes: Vec<str>
+}
+
+/// Few enough that a list of them fits in one response.
+priv const MOST_SESSIONS: u64 = 1024
+priv const MOST_RETIRED: u64 = 32
+priv const LARGEST_SEQUENCE: i64 = 9_007_199_254_740_991
+/// Swift counts seconds from 2001 in the list of sessions.
+priv const SECONDS_TO_2001: f64 = 978_307_200.0
+
+priv fn AgentReport.id(report: AgentReport) -> str { "${report.source}:${report.session}" }
+
+/// Whether `text` has at most `limit` bytes and no control characters.
+priv fn is_plain(text: str, limit: u64) -> bool {
+    if text.len() > limit { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 || b == 127 { return false }
+        // U+0080 to U+009F.
+        if b == 194 && i + 1 < text.len() && text.byte(i + 1) < 160 { return false }
+    }
+    true
+}
+
+/// Reads a report of version 1.
+pub fn decode_agent_report(value: std.json.Value) -> AgentReport fails { ConfigError } {
+    if !(value is .Object { .. }) { fail ConfigError { message: "Expected versioned report JSON." } }
+    if whole(value, "", "version", 1, 1)?.is_none() { fail invalid("version", "Required value is missing.") }
+    let names: Vec<str> = []
+    for key in ["source", "session", "run", "state"] {
+        let .Some(text) = string(value, "", key)? else { fail invalid(key, "Required value is missing.") }
+        if key != "state" && (text.is_empty() || text.contains(":") || !is_plain(text, 256)) {
+            fail invalid(key, "Must be 1 to 256 bytes, without colons or control characters.")
+        }
+        names.push(text)
+    }
+    let known = false
+    for state in AGENT_STATES {
+        if state == names[3] { known = true }
+    }
+    if !known { fail invalid("state", "Unknown agent state '${names[3]}'.") }
+    let .Some(sequence) = whole(value, "", "sequence", 0, LARGEST_SEQUENCE)? else { fail invalid("sequence", "Required value is missing.") }
+    AgentReport {
+        source: names[0].clone()
+        session: names[1].clone()
+        run: names[2].clone()
+        sequence
+        state: names[3].clone()
+        replaces: string(value, "", "replaces")?
+        title: metadata(value, "title")?
+        project: metadata(value, "project")?
+        host: metadata(value, "host")?
+        agent: metadata(value, "agent")?
+        identity: metadata(value, "identity")?
+        heartbeat: within(value, "", "heartbeatSeconds", 1.0, 3600.0)?
+    }
+}
+
+priv fn metadata(value: std.json.Value, key: str) -> Option<str> fails { ConfigError } {
+    let found = string(value, "", key)?
+    if found is .Some(text) && !is_plain(text, 1024) { fail invalid(key, "Must be at most 1024 bytes, without control characters.") }
+    found
+}
+
+/// Takes in a report, unless it comes out of order.
+pub fn AgentStore.accept(mut store: AgentStore, report: AgentReport, now_ms: i64) fails { ConfigError } {
+    let id = report.id()
+    let known: Option<u64> = .None
+    for i in 0..store.sessions.len() {
+        if store.sessions[i].report.id() == id { known = .Some(i) }
+    }
+    let .Some(at) = known else {
+        if report.replaces.is_some() { fail ConfigError { message: "No current run. Republish without replaces after restart." } }
+        if store.sessions.len() >= MOST_SESSIONS { store.forget_oldest() }
+        store.last_number += 1
+        store.sessions.push(AgentSession {
+            report: report.clone()
+            accepted: report.clone()
+            retired: []
+            number: store.last_number
+            started_ms: now_ms
+            reported_ms: now_ms
+            changed_ms: now_ms
+        })
+        store.sessions.sort_by { a, b => a.report.id().cmp(b.report.id()) }
+        return
+    }
+
+    let old = store.sessions[at].clone()
+    if old.retired.contains(report.run) { fail ConfigError { message: "Run has been superseded." } }
+    let continues = old.report.run == report.run
+    let retired = old.retired.clone()
+    if continues {
+        if report.sequence < old.report.sequence { fail ConfigError { message: "Out-of-order report." } }
+        if report.sequence == old.report.sequence {
+            if report != old.accepted { fail ConfigError { message: "Conflicting duplicate report." } }
+            return
+        }
+    } else {
+        if report.replaces != .Some(old.report.run.clone()) { fail ConfigError { message: "New run must name the current run in replaces." } }
+        retired.push(old.report.run.clone())
+        if retired.len() > MOST_RETIRED { let _ = (try retired.remove(0)).ok() }
+    }
+    let same = continues && old.report.state == report.state
+    store.sessions[at] = AgentSession {
+        report: AgentReport {
+            title: later(report.title, old.report.title)
+            project: later(report.project, old.report.project)
+            host: later(report.host, old.report.host)
+            agent: later(report.agent, old.report.agent)
+            identity: later(report.identity, old.report.identity)
+            ..report.clone()
+        }
+        accepted: report.clone()
+        retired
+        number: old.number
+        started_ms: if continues { old.started_ms } else { now_ms }
+        reported_ms: now_ms
+        changed_ms: if same { old.changed_ms } else { now_ms }
+        dismissed: same && old.dismissed
+    }
+}
+
+priv fn later(new: Option<str>, old: Option<str>) -> Option<str> { if new.is_some() { new.clone() } else { old.clone() } }
+
+priv fn AgentStore.forget_oldest(mut store: AgentStore) {
+    let oldest: u64 = 0
+    for i in 0..store.sessions.len() {
+        if store.sessions[i].reported_ms < store.sessions[oldest].reported_ms { oldest = i }
+    }
+    let _ = (try store.sessions.remove(oldest)).ok()
+}
+
+/// Hides a session until its next run or state.
+pub fn AgentStore.dismiss(mut store: AgentStore, source: str, session: str) {
+    for each in mut store.sessions {
+        if each.report.source == source && each.report.session == session { each.dismissed = true }
+    }
+}
+
+/// `dismiss` for the session with this number.
+pub fn AgentStore.dismiss_number(mut store: AgentStore, number: u64) {
+    for each in mut store.sessions {
+        if each.number == number { each.dismissed = true }
+    }
+}
+
+/// Every session, for `sbar agents list`.
+pub fn AgentStore.to_json(store: AgentStore, now_ms: i64) -> std.json.Value {
+    let list: Vec<std.json.Value> = []
+    for session in store.sessions {
+        let report = session.report
+        let out = std.json.object()
+        out.push("version", std.json.Value.from_u64(1))
+        out.push("source", .Str { value: report.source.clone() })
+        out.push("session", .Str { value: report.session.clone() })
+        out.push("run", .Str { value: report.run.clone() })
+        out.push("sequence", std.json.Value.from_u64(report.sequence.to_u64()))
+        out.push("state", .Str { value: report.state.clone() })
+        for (name, value) in [
+            ("replaces", report.replaces.clone()), ("title", report.title.clone()), ("project", report.project.clone()),
+            ("host", report.host.clone()), ("agent", report.agent.clone()), ("identity", report.identity.clone()),
+        ] {
+            if value is .Some(text) { out.push(name, .Str { value: text.clone() }) }
+        }
+        if report.heartbeat is .Some(seconds) { out.push("heartbeatSeconds", std.json.Value.from_f64(seconds)) }
+        let entry = std.json.object()
+        entry.push("report", out.finish())
+        entry.push("startedAt", seconds_from_2001(session.started_ms))
+        entry.push("reportedAt", seconds_from_2001(session.reported_ms))
+        entry.push("changedAt", seconds_from_2001(session.changed_ms))
+        entry.push("expired", .Bool { value: session.has_expired(now_ms) })
+        entry.push("dismissed", .Bool { value: session.dismissed })
+        list.push(entry.finish())
+    }
+    .List { items: list.items }
+}
+
+priv fn seconds_from_2001(at_ms: i64) -> std.json.Value { std.json.Value.from_f64(at_ms.to_f64() / 1000.0 - SECONDS_TO_2001) }
+
+/// Whether a promised report has not come.
+priv fn AgentSession.has_expired(session: AgentSession, now_ms: i64) -> bool {
+    if session.report.heartbeat is .Some(seconds) { (now_ms - session.reported_ms).to_f64() > seconds * 1000.0 } else { false }
+}
+
+priv fn AgentSession.state(session: AgentSession, now_ms: i64) -> str {
+    if session.has_expired(now_ms) { "unknown" } else { session.report.state.clone() }
+}
+
+/// The sessions that at least one of `items` shows.
+pub fn AgentStore.shown(store: AgentStore, items: Vec<AgentSettings>, now_ms: i64) -> AgentActivity {
+    // What a host reports stands in for what its agent does, when both say it is the same work.
+    let hosted: Vec<str> = []
+    for session in store.sessions {
+        if session.dismissed || session.report.host.is_none() { continue }
+        if session.report.identity is .Some(identity) && !identity.is_empty() { hosted.push(identity.clone()) }
+    }
+    let sessions: Vec<AgentSession> = []
+    for session in store.sessions {
+        if session.dismissed { continue }
+        if session.report.host.is_none() && session.report.identity is .Some(identity) && hosted.contains(identity) { continue }
+        let wanted = false
+        for settings in items {
+            if settings.shows(session, now_ms) { wanted = true }
+        }
+        if wanted { sessions.push(session.clone()) }
+    }
+    AgentActivity { sessions, now_ms }
+}
+
+priv fn AgentSettings.shows(settings: AgentSettings, session: AgentSession, now_ms: i64) -> bool {
+    if settings.sources is .Some(sources) && !sources.contains(session.report.source) { return false }
+    if settings.projects is .Some(projects) && !projects.contains(session.report.project ?? "") { return false }
+    session.state(now_ms) != "finished" || now_ms - session.changed_ms < settings.retention_ms
+}
+
+/// The number of sessions in each of `AGENT_STATES`.
+priv fn count_states(sessions: Vec<AgentSession>, now_ms: i64) -> [u64; 7] {
+    let counts: [u64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for session in sessions {
+        for i in 0..7 {
+            if session.state(now_ms) == AGENT_STATES[i] { counts[i] += 1 }
+        }
+    }
+    counts
+}
+
+priv fn state_label(state: str) -> str { if state == "needsInput" { "needs input" } else { state.clone() } }
+
+/// For example "1 needs input · 2 working".
+fn summarize_agents(sessions: Vec<AgentSession>, now_ms: i64) -> str {
+    let counts = count_states(sessions, now_ms)
+    let parts: Vec<str> = []
+    for i in 0..7 {
+        if counts[i] > 0 { parts.push("${counts[i]} ${state_label(AGENT_STATES[i])}") }
+    }
+    if parts.is_empty() { "No agent activity" } else { std.text.join(parts, " · ") }
+}
+
+priv fn elapsed_seconds(from_ms: i64, now_ms: i64) -> i64 { if now_ms > from_ms { (now_ms - from_ms) / 1000 } else { 0 } }
+
+fn present_agents(item: Item, settings: AgentSettings, activity: AgentActivity, mut fields: Vec<Field>, mut entries: Vec<Entry>) -> Look {
+    let now = activity.now_ms
+    let sessions: Vec<AgentSession> = []
+    for session in activity.sessions {
+        if settings.shows(session, now) { sessions.push(session.clone()) }
+    }
+    let counts = count_states(sessions, now)
+    let status = "unknown"
+    for i in 0..7 {
+        let at: u64 = 6 - i
+        if counts[at] > 0 { status = AGENT_STATES[at].clone() }
+        fields.push(Field { name: AGENT_STATES[at].clone(), value: "${counts[at]}" })
+    }
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(Field { name: "total", value: "${sessions.len()}" })
+    for i in 0..sessions.len() {
+        let session = sessions[i].clone()
+        let report = session.report.clone()
+        entries.push(Entry { fields: [
+            Field { name: "index", value: "${i + 1}" }
+            Field { name: "source", value: report.source.clone() }
+            Field { name: "session", value: report.session.clone() }
+            Field { name: "run", value: report.run.clone() }
+            Field { name: "agent", value: report.agent ?? report.source }
+            Field { name: "host", value: report.host ?? "" }
+            Field { name: "title", value: report.title ?? "" }
+            Field { name: "project", value: report.project ?? "" }
+            Field { name: "status", value: session.state(now) }
+            Field { name: "elapsed", value: "${elapsed_seconds(session.started_ms, now)}" }
+            Field { name: "lastReported", value: std.time.format_rfc3339(std.time.Timestamp { ns: session.reported_ms / 1000 * 1_000_000_000 }) }
+        ] })
+    }
+
+    let appearance = status_look(settings.looks, status)
+    let (symbol, tint): (str, Option<str>) = match status {
+        "needsInput" => ("questionmark.bubble", .Some("#FFCC00"))
+        "failed" => ("exclamationmark.triangle", .Some("#FF5555"))
+        "interrupted" => ("pause.circle", .None)
+        "working" => ("gearshape.2", .None)
+        "idle" => ("moon.zzz", .None)
+        "finished" => ("checkmark.bubble", .None)
+        _ => ("questionmark.circle", .None)
+    }
+    let text = summarize_agents(sessions, now)
+    Look {
+        text: text.clone()
+        label: text
+        symbol: pick(item, settings.show_symbol, appearance.symbol, symbol)
+        tint: if appearance.tint.is_some() { appearance.tint.clone() } else { tint }
+        hidden: settings.hide_when_empty && sessions.is_empty()
+    }
+}
+
+/// The sessions as the item's popover lists them.
+pub fn AgentActivity.rows(activity: AgentActivity, settings: AgentSettings) -> Vec<AgentRow> {
+    let now = activity.now_ms
+    let rows: Vec<AgentRow> = []
+    for session in activity.sessions {
+        if !settings.shows(session, now) { continue }
+        let report = session.report.clone()
+        let agent = report.agent ?? report.source
+        let lines: Vec<str> = []
+        if report.title is .Some(title) && !title.is_empty() { lines.push(title.clone()) }
+        lines.push("${state_label(session.state(now))} · ${elapsed_seconds(session.started_ms, now)}s elapsed")
+        let notes: Vec<str> = []
+        if report.project is .Some(project) && !project.is_empty() { notes.push(project.clone()) }
+        notes.push("Last reported ${describe_age(elapsed_seconds(session.reported_ms, now))} ago")
+        if now - session.reported_ms > settings.stale_ms { notes.push("Stale report; current activity is unconfirmed") }
+        rows.push(AgentRow {
+            number: session.number
+            heading: if report.host is .Some(host) { "$host · $agent" } else { agent }
+            lines
+            notes
+        })
+    }
+    rows
+}
+
+/// For example "2 min, 5 sec".
+priv fn describe_age(seconds: i64) -> str {
+    if seconds < 60 { return "$seconds sec" }
+    if seconds < 3600 { return "${seconds / 60} min, ${seconds % 60} sec" }
+    if seconds < 86_400 { return "${seconds / 3600} hr, ${seconds % 3600 / 60} min" }
+    "${seconds / 86_400} days, ${seconds % 86_400 / 3600} hr"
+}

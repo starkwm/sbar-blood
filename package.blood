@@ -7,7 +7,7 @@ Package {
         symbols: ["sbar_*"]
         macos: Link {
             c_sources: [
-                "src/shim.m", "src/shell.c", "src/sensors.c", "src/audio.c", "src/bluetooth.m", "src/privacy.c", "src/input_source.c", "src/vpn.c", "src/thermal.m", "src/agenda.m", "src/mail.m", "src/info.c",
+                "src/shim.m", "src/shell.c", "src/sensors.c", "src/audio.c", "src/bluetooth.m", "src/privacy.c", "src/input_source.c", "src/vpn.c", "src/thermal.m", "src/agenda.m", "src/mail.m", "src/adapters.c", "src/info.c",
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: [

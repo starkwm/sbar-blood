@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "bar": { "height": 36, "displays": "main" },
+  "theme": {
+    "background": "#1E1E2EF2",
+    "horizontalPadding": 12,
+    "itemSpacing": 16,
+    "itemStyle": { "tint": "#CDD6F4" }
+  },
+  "items": {
+    "left": [{ "id": "agents", "type": "agentActivity", "agentActivity": { "finishedRetention": 60, "hideWhenEmpty": false } }]
+  }
+}

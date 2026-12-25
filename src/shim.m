@@ -871,6 +871,8 @@ void sbar_render(const uint8_t *bytes, size_t length) {
 @property NSDictionary *popup;
 @property NSTextField *text, *error;
 @property SbarView *list;
+/// Holds `list`, which can be taller.
+@property NSScrollView *scroll;
 @end
 
 @implementation SbarPopupView
@@ -890,7 +892,15 @@ void sbar_render(const uint8_t *bytes, size_t length) {
     self.error = [self addText:NSColor.systemRedColor];
     self.list = [[SbarView alloc] initWithFrame:NSZeroRect];
     self.list.hovered = self.list.pressed = -1;
-    [self addSubview:self.list];
+    self.scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    self.scroll.drawsBackground = NO;
+    self.scroll.hasVerticalScroller = YES;
+    self.scroll.autohidesScrollers = YES;
+    // One that takes no room, whatever System Settings says.
+    self.scroll.scrollerStyle = NSScrollerStyleOverlay;
+    self.scroll.verticalScrollElasticity = NSScrollElasticityNone;
+    self.scroll.documentView = self.list;
+    [self addSubview:self.scroll];
     return self;
 }
 
@@ -901,9 +911,10 @@ void sbar_render(const uint8_t *bytes, size_t length) {
     self.text.stringValue = popup[@"text"];
     self.error.stringValue = popup[@"error"];
     double width = 88, y = padding;
-    for (NSView *view in @[ self.text, self.list, self.error ]) {
-        NSSize size = NSMakeSize([popup[@"width"] doubleValue], [popup[@"height"] doubleValue]);
-        if (view != self.list) {
+    self.list.frame = NSMakeRect(0, 0, [popup[@"width"] doubleValue], [popup[@"height"] doubleValue]);
+    for (NSView *view in @[ self.text, self.scroll, self.error ]) {
+        NSSize size = NSMakeSize([popup[@"width"] doubleValue], [popup[@"visible_height"] doubleValue]);
+        if (view != self.scroll) {
             NSTextField *field = (NSTextField *)view;
             size = field.stringValue.length
                 ? ceiled([field.cell cellSizeForBounds:NSMakeRect(0, 0, widest, CGFLOAT_MAX)]) : NSZeroSize;

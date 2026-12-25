@@ -1,7 +1,4 @@
-/// The subset of sbar's configuration this version supports.
-///
-/// Settings sbar accepts but this version cannot honour are errors, so a bar never silently looks
-/// wrong. Keys sbar does not know are ignored, as sbar ignores them.
+/// sbar's configuration. Keys that sbar does not know are ignored, as sbar ignores them.
 namespace sbar
 
 pub const DEFAULT_CONFIG: str = "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"app\",\"type\":\"frontApplication\"}],\"right\":[{\"id\":\"divider\",\"type\":\"divider\"},{\"id\":\"clock\",\"type\":\"datetime\",\"format\":\"HH:mm\"}]}}"
@@ -18,7 +15,7 @@ pub fn Position.is_side(position: Position) -> bool { position == .Left || posit
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal, Plugin, Calendar, Reminders, Mail }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal, Plugin, Calendar, Reminders, Mail, Yabai, Aerospace, AgentActivity }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -363,6 +360,35 @@ pub struct RemindersSettings {
     pub hide_when_empty: bool = false
 }
 
+/// The settings of a `yabai` or `aerospace` item.
+@derive(Eq, Show)
+pub struct WorkspacesSettings {
+    /// Shows the workspaces of the bar's own display, not those of every display.
+    pub per_display: bool = false
+    /// Always true for AeroSpace, which has no such workspaces.
+    pub include_fullscreen: bool = true
+    pub available: Option<Symbol> = .None
+    pub unavailable: Appearance = Appearance {}
+    pub focused_tint: Option<str> = .None
+    pub visible_tint: Option<str> = .None
+    pub inactive_tint: Option<str> = .None
+    pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct AgentSettings {
+    /// These two keep what they list, or everything when `.None`.
+    pub sources: Option<Vec<str>> = .None
+    pub projects: Option<Vec<str>> = .None
+    /// How long a finished session stays.
+    pub retention_ms: i64 = 30_000
+    /// How long after its last report a session counts as stale.
+    pub stale_ms: i64 = 300_000
+    pub looks: Vec<StatusLook> = []
+    pub show_symbol: bool = true
+    pub hide_when_empty: bool = true
+}
+
 /// What only one type of item has, matching its `kind`.
 @derive(Eq, Show)
 pub enum Settings {
@@ -393,6 +419,8 @@ pub enum Settings {
     Calendar(CalendarSettings)
     Reminders(RemindersSettings)
     Mail { interval_ns: u64 }
+    Workspaces(WorkspacesSettings)
+    AgentActivity(AgentSettings)
 }
 
 @derive(Copy, Eq, Show)
@@ -502,7 +530,9 @@ pub struct Configuration {
 }
 
 /// Whether a click opens a popover. A group's children take its clicks, so it never does.
-pub fn Item.opens_popup(item: Item) -> bool { item.kind == .Popup || (item.popup.is_some() && item.kind != .Group) }
+pub fn Item.opens_popup(item: Item) -> bool {
+    item.kind == .Popup || item.kind == .AgentActivity || (item.popup.is_some() && item.kind != .Group)
+}
 
 /// What a click does, apart from opening a popover.
 pub fn Item.click_action(item: Item) -> Option<Action> {
@@ -848,12 +878,10 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "calendar" => ItemType.Calendar
         "reminders" => ItemType.Reminders
         "mail" => ItemType.Mail
-        _ => fail unsupported("$path.type", "The item type '$type_name'")
-    }
-    for key in [
-        "yabai", "aerospace", "agentActivity",
-    ] {
-        if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
+        "yabai" => ItemType.Yabai
+        "aerospace" => ItemType.Aerospace
+        "agentActivity" => ItemType.AgentActivity
+        _ => fail invalid("$path.type", "Unknown item type '$type_name'.")
     }
 
     if child(value, "label").is_some() { fail invalid("$path.label", REMOVED_TEXT) }
@@ -868,6 +896,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
         "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake", "privacy", "inputSource",
         "vpn", "thermal", "frontApplication", "plugin", "calendar", "reminders", "mail",
+        "yabai", "aerospace", "agentActivity",
     ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
@@ -1113,6 +1142,9 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Calendar => ("calendar", [])
         .Reminders => ("reminders", [])
         .Mail => ("mail", [])
+        .Yabai => ("yabai", ["format", "showValue"])
+        .Aerospace => ("aerospace", ["format", "labels", "showValue"])
+        .AgentActivity => ("agentActivity", [])
         _ => return .None
     }
     let path = "$item_path.$key"
@@ -1161,9 +1193,59 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
             if !(seconds >= 5.0 && seconds < 1.0e9) { fail invalid("$path.pollInterval", "Must be a finite number of at least 5 seconds.") }
             .Mail { interval_ns: (seconds * 1.0e9).to_u64() }
         }
+        .Yabai => .Workspaces(decode_workspaces(value, path, boolean(value, path, "includeFullscreen")? ?? true)?)
+        .Aerospace => .Workspaces(decode_workspaces(value, path, true)?)
+        .AgentActivity => .AgentActivity(decode_agents(value, path)?)
         .FrontApplication => .FrontApplication { show_icon: boolean(value, path, "showIcon")? ?? false }
         _ => .Command(decode_command(value, path)?)
     }
+}
+
+priv fn decode_workspaces(value: std.json.Value, path: str, include_fullscreen: bool) -> WorkspacesSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    WorkspacesSettings {
+        per_display: choice(value, path, "scope", ["focused", "display"])? == .Some("display")
+        include_fullscreen
+        available: looks.symbol("available")?
+        unavailable: looks.appearance("unavailable")?
+        focused_tint: looks.tint("focused")?
+        visible_tint: looks.tint("visible")?
+        inactive_tint: looks.tint("inactive")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+    }
+}
+
+priv fn decode_agents(value: std.json.Value, path: str) -> AgentSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    // Unlike other items, the defaults for symbols are beside `symbols`, not in it.
+    for key in ["font", "size"] {
+        if child(looks.symbols, key).is_some() { fail invalid("$path.symbols.$key", "Unknown agent state.") }
+    }
+    looks.font = string(value, path, "font")?
+    if looks.font is .Some(name) {
+        if name.trim().is_empty() { fail invalid("$path.font", "Must not be blank.") }
+    }
+    looks.size = within(value, path, "size", 8.0, 72.0)?
+    AgentSettings {
+        sources: strings(value, path, "sources")?
+        projects: strings(value, path, "projects")?
+        retention_ms: ((within(value, path, "finishedRetention", 1.0, 86400.0)? ?? 30.0) * 1000.0).to_i64()
+        stale_ms: ((within(value, path, "staleAfter", 1.0, 86400.0)? ?? 300.0) * 1000.0).to_i64()
+        looks: looks.statuses(AGENT_STATES.to_vec(), "agent")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_empty: boolean(value, path, "hideWhenEmpty")? ?? true
+    }
+}
+
+priv fn strings(value: std.json.Value, path: str, key: str) -> Option<Vec<str>> fails { ConfigError } {
+    let .Some(list) = child(value, key) else { return .None }
+    let .List { items } = list else { fail invalid("$path.$key", "Expected an array.") }
+    let found: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(text) = items[i].as_str() else { fail invalid("$path.$key[$i]", "Expected a string.") }
+        found.push(text)
+    }
+    .Some(found)
 }
 
 priv fn decode_calendar(value: std.json.Value, path: str) -> CalendarSettings fails { ConfigError } {
@@ -1589,7 +1671,7 @@ priv fn decode_action(item: std.json.Value, item_path: str, key: str) -> Option<
         .Some("keepAwake") => ActionKind.KeepAwake
         .Some("microphone") => ActionKind.Microphone
         .Some("inputSource") => ActionKind.InputSource
-        .Some(other) => fail unsupported("$path.kind", "The action '$other'")
+        .Some(other) => fail invalid("$path.kind", "Unknown action '$other'.")
         .None => fail invalid("$path.kind", "Required value is missing.")
     }
     let .Some(text) = string(value, path, "value")? else {
@@ -1609,10 +1691,6 @@ priv fn decode_action(item: std.json.Value, item_path: str, key: str) -> Option<
 }
 
 // Reading values. A null optional counts as absent, as in Swift's decodeIfPresent.
-
-priv fn unsupported(path: str, subject: str) -> ConfigError {
-    invalid(path, "$subject is not supported by sbar-blood yet.")
-}
 
 priv fn join_path(path: str, key: str) -> str { if path.is_empty() { key.clone() } else { "$path.$key" } }
 

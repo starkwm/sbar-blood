@@ -1,0 +1,161 @@
+namespace sbar
+
+priv const YABAI_DISPLAYS: str = "[{\"index\":2,\"uuid\":\"B\"},{\"index\":1,\"uuid\":\"A\"}]"
+
+/// A row of yabai's answer. `state` holds `f` for focused, `v` for visible and `n` for full screen.
+priv fn yabai_row(id: u64, index: u64, label: str, display: u64, state: str) -> str {
+    let flags = "\"has-focus\":${state.contains("f")},\"is-visible\":${state.contains("v")},\"is-native-fullscreen\":${state.contains("n")}"
+    "{\"id\":$id,\"index\":$index,\"label\":\"$label\",\"display\":$display,$flags}"
+}
+
+priv fn yabai_output(rows: Vec<str>, after: str = YABAI_DISPLAYS) -> str { "\x1e$YABAI_DISPLAYS\x1e[${std.text.join(rows, ",")}]\x1e$after" }
+
+/// Two displays: "a" shows the focused "code", and "b" the third, which is full screen.
+priv fn yabai_rows() -> Vec<str> { [yabai_row(30, 3, "", 2, "vn"), yabai_row(10, 1, " code ", 1, "fv"), yabai_row(20, 2, "web", 1, "")] }
+
+priv fn aero(name: str, monitor: u64, focused: bool, visible: bool) -> str {
+    "{\"workspace\":\"$name\",\"workspace-is-focused\":$focused,\"workspace-is-visible\":$visible,\"monitor-appkit-nsscreen-screens-id\":$monitor}"
+}
+
+priv fn answered(kind: ItemType, output: str) -> Workspaces {
+    let watch = WorkspaceWatch { kind, displays: ["a", "b"], failures: 9 }
+    watch.finish(.Exited { code: 0, output: output.clone() }, ["a", "b"], 0)
+    watch.state.clone() ?? Workspaces { problem: "none" }
+}
+
+priv fn workspace_look(kind: str, extra: str, state: Workspaces, uuid: str) -> Look needs { Bar } fails { ConfigError } {
+    let config = Configuration.decode(std.bytes.of_str(
+        "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"left\":[{\"id\":\"i\",\"type\":\"$kind\"$extra}]}}",
+    ))?
+    present(config.items[0], .Workspaces(state.clone())).on_display(config.items[0], uuid)
+}
+
+test "yabai items show the focused Space, or the one their display shows" {
+    provide { fake.Bar } {
+        let state = answered(.Yabai, yabai_output(yabai_rows()))
+        let look = workspace_look("yabai", "", state, "a")?
+        assert look.text == "code"
+        assert look.label == "Workspace code, focused. code focused, web, 3 visible"
+        assert name_of(look) == "rectangle.3.group"
+
+        let own = ",\"yabai\":{\"scope\":\"display\",\"includeFullscreen\":false}"
+        assert workspace_look("yabai", own, state, "a")?.text == "code"
+        assert workspace_look("yabai", own, state, "b")?.text == "Fullscreen"
+        assert workspace_look("yabai", own, state, "c")?.text == "Yabai unavailable"
+        let list = ",\"text\":\"{{#workspaces}}{{index}}{{#active}}*{{/active}};{{/workspaces}}{{^workspaces}}none{{/workspaces}}\""
+        assert workspace_look("yabai", "$own$list", state, "a")?.text == "1*;2;"
+        assert workspace_look("yabai", "$own$list", state, "b")?.text == "none"
+        assert workspace_look("yabai", list, state, "")?.text == "1*;2;3;"
+    }
+}
+
+test "workspace lists color each entry by its state" {
+    provide { fake.Bar } {
+        let state = answered(.Aerospace, "[${aero("web", 1, false, false)},${aero("mail", 2, true, true)},${aero("code", 1, false, true)}]")
+        let tints = "\"tints\":{\"focused\":\"#111111\",\"visible\":\"#222222\",\"inactive\":\"#333333\"}"
+        let look = workspace_look("aerospace", ",\"text\":\"{{#workspaces}}{{index}}{{name}}{{#separator}}|{{/separator}}{{/workspaces}}\",\"aerospace\":{$tints}", state, "")?
+        let drawn: Vec<str> = ["${span.text}${span.tint}${if span.bold { "!" } else { "" }}" for span in look.spans]
+        assert drawn == ["1web#333333", "|#333333", "2mail#111111!", "|#333333", "3code#222222"]
+        // Its own display's workspace, though the other has focus.
+        let own = workspace_look("aerospace", ",\"aerospace\":{\"scope\":\"display\",$tints}", state, "a")?
+        assert own.text == "code"
+        assert own.tint == .Some("#222222")
+    }
+}
+
+test "answers that make no sense count as unavailable" {
+    let moved = "[{\"index\":1,\"uuid\":\"B\"},{\"index\":2,\"uuid\":\"A\"}]"
+    for output in [
+        "", "\x1e[]\x1e[]\x1e[]", "\x1e$YABAI_DISPLAYS\x1enope\x1e$YABAI_DISPLAYS"
+        // The displays changed meanwhile.
+        yabai_output(yabai_rows(), moved)
+        // Nothing has focus, two do, the focused one is hidden, a display shows nothing or two, and one is unknown.
+        yabai_output([yabai_row(1, 1, "", 1, "v"), yabai_row(2, 2, "", 2, "v")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(2, 2, "", 2, "fv")])
+        yabai_output([yabai_row(1, 1, "", 1, "f"), yabai_row(2, 2, "", 2, "v"), yabai_row(3, 3, "", 1, "v")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(2, 2, "", 2, "")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(2, 2, "", 2, "v"), yabai_row(3, 3, "", 2, "v")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(2, 2, "", 2, "v"), yabai_row(3, 3, "", 3, "")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(1, 2, "", 2, "v")])
+        yabai_output([yabai_row(1, 1, "", 1, "fv"), yabai_row(2, 1, "", 2, "v")])
+    ] {
+        assert answered(.Yabai, output).problem == "Yabai unavailable"
+    }
+    for output in [
+        "[]", "[${aero(" ", 1, true, true)}]", "[${aero("a", 0, true, true)}]", "[${aero("a", 1, true, false)}]"
+        "[${aero("a", 1, true, true)},${aero("a", 2, false, true)}]", "[{\"workspace\":\"a\"}]"
+    ] {
+        assert answered(.Aerospace, output).problem == "Aerospace unavailable"
+    }
+}
+
+test "yabai gets three attempts, during which its last answer stays" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"y\",\"type\":\"yabai\"}")?
+        let app = start("")?
+        let script = WorkspaceWatch { kind: .Yabai }.script()
+        assert scripts() == [script.clone()]
+        complete(mut app, script, yabai_output(yabai_rows()))
+        assert labels() == ["Workspace code, focused. code focused, web, 3 visible"]
+        assert app.next_due_ns() == .Some(2 * SECOND_NS)
+        advance(2 * SECOND)
+        for _ in 0..2 {
+            app.run_due()
+            complete(mut app, script, "half")
+            assert labels()[0].starts_with("Workspace code")
+            assert app.next_due_ns() == .Some(SECOND_NS / 10)
+            advance(SECOND / 10)
+        }
+        app.run_due()
+        complete(mut app, script, "half")
+        assert labels() == ["Yabai unavailable"]
+
+        // Trying again at once would not install it.
+        advance(2 * SECOND)
+        app.run_due()
+        fake.ShellControl.finish(script, .Exited { code: 127, output: "" })
+        while Shell.next() is .Some(finished) { app.finish(finished) }
+        assert labels() == ["Yabai not installed"]
+        assert app.next_due_ns() == .Some(2 * SECOND_NS)
+
+        write_items("{\"id\":\"t\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        assert app.next_due_ns() == .None
+    }
+}
+
+test "a manual workspace item changes only with the answer to its trigger" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"a\",\"type\":\"aerospace\",\"refresh\":{\"mode\":\"manual\",\"event\":\"moved\"}}")?
+        let app = start("")?
+        let script = WorkspaceWatch { kind: .Aerospace }.script()
+        complete(mut app, script, "[${aero("one", 1, true, true)}]")
+        assert labels()[0].starts_with("Workspace one")
+        advance(2 * SECOND)
+        app.run_due()
+        complete(mut app, script, "[${aero("two", 1, true, true)}]")
+        assert labels()[0].starts_with("Workspace one")
+
+        // A burst asks once, and drops the answer to an earlier question.
+        advance(2 * SECOND)
+        app.run_due()
+        app.trigger("moved")
+        app.trigger("a")
+        assert scripts().is_empty()
+        advance(SECOND / 20)
+        app.run_due()
+        assert scripts() == [script.clone()]
+        complete(mut app, script, "[${aero("three", 1, true, true)}]")
+        assert labels()[0].starts_with("Workspace three")
+    }
+}
+
+test "an AeroSpace answer is dropped when the displays changed under it" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"a\",\"type\":\"aerospace\"}")?
+        let app = start("")?
+        fake.Control.set_screens([Screen { uuid: "other", ..Bar.screens()[0].clone() }])
+        complete(mut app, WorkspaceWatch { kind: .Aerospace }.script(), "[${aero("one", 1, true, true)}]")
+        assert labels() == ["Aerospace unavailable"]
+    }
+}

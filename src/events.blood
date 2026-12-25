@@ -52,6 +52,9 @@ pub fn event_name(item: Item) -> Option<str> {
         .Thermal => .Some("thermal")
         .Calendar => .Some("calendar")
         .Mail => .Some("mail")
+        .Yabai => .Some("yabai")
+        .Aerospace => .Some("aerospace")
+        .AgentActivity => .Some("agentActivity")
         .Text | .Datetime | .Countdown | .Divider | .Spacer | .Group | .Popup => .None
     }
 }
@@ -81,6 +84,8 @@ pub fn event_text(item: Item, reading: Reading) -> str needs { Bar } {
             let (upload, up_unit) = format_rate(rate.upload, false)
             return "↓$download $down_unit ↑$upload $up_unit"
         }
+        // Everything that some item shows.
+        .AgentActivity(activity) => return summarize_agents(activity.sessions, activity.now_ms)
         // Its settings choose what it counts.
         .Reminders(_) => {}
         .Weather { .. } => if item.settings is .Weather(settings) {

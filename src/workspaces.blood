@@ -1,0 +1,265 @@
+/// The workspaces of yabai and AeroSpace: asking for them, and how `yabai` and `aerospace` items show them.
+namespace sbar
+
+@derive(Eq, Show)
+pub struct Workspace {
+    pub id: str
+    pub name: str
+    pub index: i64
+    /// The `Screen.uuid` of its display.
+    pub display: str
+    pub focused: bool
+    /// Whether its display is showing it.
+    pub visible: bool
+    pub fullscreen: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Workspaces {
+    pub workspaces: Vec<Workspace> = []
+    /// Why there are none, or empty.
+    pub problem: str = ""
+}
+
+/// What is known from one of the two window managers.
+@derive(Eq)
+pub struct WorkspaceWatch {
+    /// `.Yabai` or `.Aerospace`.
+    pub kind: ItemType
+    pub state: Option<Workspaces> = .None
+    /// The job asking it, or 0.
+    pub job: u32 = 0
+    /// When to ask it next.
+    pub due: Option<u64> = .None
+    /// How often it has failed in a row.
+    pub failures: u64 = 0
+    /// The displays when it was last asked, by `Screen.uuid`.
+    pub displays: Vec<str> = []
+    /// The items that take their next value from the next answer.
+    pub waiting: Vec<str> = []
+}
+
+priv const POLL_NS: u64 = 2_000_000_000
+priv const RETRY_NS: u64 = 100_000_000
+/// yabai can answer inconsistently for a moment while Spaces change.
+priv const YABAI_ATTEMPTS: u64 = 3
+priv const NOT_INSTALLED: i32 = 127
+priv const LARGEST: i64 = 9_007_199_254_740_991
+
+priv fn name_of_manager(kind: ItemType) -> str { if kind == .Yabai { "Yabai" } else { "Aerospace" } }
+
+/// The shell script that asks for the workspaces. For yabai it lists the displays, the Spaces and the displays
+/// again, each in JSON after a record separator.
+pub fn WorkspaceWatch.script(watch: WorkspaceWatch) -> str {
+    let find = "PATH=\"$$PATH:/opt/homebrew/bin:/usr/local/bin\"; tool=$$(command -v ${if watch.kind == .Yabai { "yabai" } else { "aerospace" }}) || exit $NOT_INSTALLED"
+    if watch.kind == .Yabai {
+        return "$find; for part in displays spaces displays; do printf '\\036'; \"$$tool\" -m query --$$part || exit 1; done"
+    }
+    let format = "%{workspace}%{workspace-is-focused}%{workspace-is-visible}%{monitor-appkit-nsscreen-screens-id}"
+    "$find; \"$$tool\" list-workspaces --all --json --format '$format' || exit 1"
+}
+
+/// Two seconds for each question.
+pub fn WorkspaceWatch.timeout_ms(watch: WorkspaceWatch) -> u64 { if watch.kind == .Yabai { 6_000 } else { 2_000 } }
+
+/// Takes in an answer. `displays` are those there are now. Returns whether there is a new state, rather than
+/// another attempt to come.
+pub fn WorkspaceWatch.finish(mut watch: WorkspaceWatch, outcome: Outcome, displays: Vec<str>, now: u64) -> bool {
+    let name = name_of_manager(watch.kind)
+    let missing = false
+    let found: Option<Vec<Workspace>> = .None
+    if outcome is .Exited { code, output } {
+        missing = code == NOT_INSTALLED
+        // AeroSpace numbers displays, so they must be the same before and after.
+        if code == 0 && (watch.kind == .Yabai || displays == watch.displays) {
+            found = try read_workspaces(watch.kind, output, displays)
+        }
+    }
+    watch.job = 0
+    if found.is_none() && !missing && watch.kind == .Yabai && watch.failures + 1 < YABAI_ATTEMPTS {
+        watch.failures += 1
+        watch.due = .Some(now + RETRY_NS)
+        return false
+    }
+    watch.failures = 0
+    watch.due = .Some(now + POLL_NS)
+    watch.state = .Some(if found is .Some(workspaces) {
+        Workspaces { workspaces: workspaces.clone() }
+    } else {
+        Workspaces { problem: if missing { "$name not installed" } else { "$name unavailable" } }
+    })
+    true
+}
+
+priv fn read_workspaces(kind: ItemType, output: str, displays: Vec<str>) -> Vec<Workspace> fails { ConfigError } {
+    if kind == .Aerospace { read_aerospace(output, displays)? } else { read_yabai(output)? }
+}
+
+priv fn inconsistent() -> ConfigError { ConfigError { message: "The workspaces make no sense." } }
+
+priv fn read_rows(text: str) -> Vec<std.json.Value> fails { ConfigError } {
+    let parsed = try { std.json.Value.parse_bytes(std.bytes.of_str(text))? } catch { _ => fail inconsistent() }
+    let .List { items } = parsed else { fail inconsistent() }
+    let rows: Vec<std.json.Value> = []
+    for i in 0..items.len() { rows.push(items[i].clone()) }
+    if rows.is_empty() { fail inconsistent() }
+    rows
+}
+
+priv fn required<T>(move value: Option<T>) -> T fails { ConfigError } {
+    let .Some(found) = move value else { fail inconsistent() }
+    found
+}
+
+/// The displays by index, each with its UUID in lower case.
+priv fn read_yabai_displays(text: str) -> Vec<(i64, str)> fails { ConfigError } {
+    let displays: Vec<(i64, str)> = []
+    for row in read_rows(text)? {
+        let index = required(whole(row, "", "index", 1, LARGEST)?)?
+        let uuid = required(string(row, "", "uuid")?)?.lower()
+        for (other, name) in displays {
+            if other == index || name == uuid { fail inconsistent() }
+        }
+        if uuid.is_empty() { fail inconsistent() }
+        displays.push((index, uuid))
+    }
+    displays.sort_by { a, b => a.0.cmp(b.0) }
+    displays
+}
+
+priv fn read_yabai(output: str) -> Vec<Workspace> fails { ConfigError } {
+    let parts = std.text.split(output, "\x1e")
+    if parts.len() != 4 { fail inconsistent() }
+    let displays = read_yabai_displays(parts[1])?
+    if displays != read_yabai_displays(parts[3])? { fail inconsistent() }
+
+    let found: Vec<Workspace> = []
+    for row in read_rows(parts[2])? {
+        let id = required(whole(row, "", "id", 1, LARGEST)?)?
+        let index = required(whole(row, "", "index", 1, LARGEST)?)?
+        let monitor = required(whole(row, "", "display", 1, LARGEST)?)?
+        let display = ""
+        for (number, uuid) in displays {
+            if number == monitor { display = uuid.clone() }
+        }
+        for other in found {
+            if other.index == index { fail inconsistent() }
+        }
+        if display.is_empty() { fail inconsistent() }
+        let label = (string(row, "", "label")? ?? "").trim()
+        found.push(Workspace {
+            id: "$id"
+            name: if label.is_empty() { "$index" } else { label }
+            index
+            display
+            focused: required(boolean(row, "", "has-focus")?)?
+            visible: required(boolean(row, "", "is-visible")?)?
+            fullscreen: required(boolean(row, "", "is-native-fullscreen")?)?
+        })
+    }
+    check_workspaces(found)?
+    // Every display shows a Space.
+    let visible: u64 = 0
+    for workspace in found {
+        if workspace.visible { visible += 1 }
+    }
+    if visible != displays.len() { fail inconsistent() }
+    found.sort_by { a, b => a.index.cmp(b.index) }
+    found
+}
+
+priv fn read_aerospace(output: str, displays: Vec<str>) -> Vec<Workspace> fails { ConfigError } {
+    let found: Vec<Workspace> = []
+    for row in read_rows(output)? {
+        let name = required(string(row, "", "workspace")?)?
+        let monitor = required(whole(row, "", "monitor-appkit-nsscreen-screens-id", 1, LARGEST)?)?.to_u64()
+        if name.trim().is_empty() { fail inconsistent() }
+        found.push(Workspace {
+            id: name.clone()
+            name
+            index: 0
+            // Numbers beyond the last display still tell displays apart.
+            display: if monitor <= displays.len() { displays[monitor - 1].clone() } else { "$monitor" }
+            focused: required(boolean(row, "", "workspace-is-focused")?)?
+            visible: required(boolean(row, "", "workspace-is-visible")?)?
+        })
+    }
+    check_workspaces(found)?
+    found
+}
+
+/// Requires one workspace with focus, which must be visible, and at most one visible on each display.
+priv fn check_workspaces(found: Vec<Workspace>) fails { ConfigError } {
+    let focused: u64 = 0
+    let ids: Vec<str> = []
+    let shown: Vec<str> = []
+    for workspace in found {
+        if ids.contains(workspace.id) { fail inconsistent() }
+        ids.push(workspace.id.clone())
+        if workspace.focused { focused += 1 }
+        if workspace.focused && !workspace.visible { fail inconsistent() }
+        if !workspace.visible { continue }
+        if shown.contains(workspace.display) { fail inconsistent() }
+        shown.push(workspace.display.clone())
+    }
+    if focused != 1 { fail inconsistent() }
+}
+
+priv fn WorkspacesSettings.tint(settings: WorkspacesSettings, workspace: Workspace) -> Option<str> {
+    if workspace.focused { settings.focused_tint.clone() }
+        else if workspace.visible { settings.visible_tint.clone() }
+        else { settings.inactive_tint.clone() }
+}
+
+/// How the item looks on the display with this `Screen.uuid`, which matters only to `scope: display`.
+pub fn present_workspaces(item: Item, settings: WorkspacesSettings, state: Workspaces, uuid: str) -> Look {
+    let rows: Vec<Workspace> = []
+    for workspace in state.workspaces {
+        if !settings.per_display || workspace.display == uuid { rows.push(workspace.clone()) }
+    }
+    let active: Option<Workspace> = .None
+    for row in rows {
+        if active.is_none() && (if settings.per_display { row.visible } else { row.focused }) { active = .Some(row.clone()) }
+    }
+    let .Some(shown) = active else {
+        let problem = if state.problem.is_empty() { "${name_of_manager(item.kind)} unavailable" } else { state.problem.clone() }
+        return list_spaces(item, Look {
+            text: problem.clone()
+            label: problem
+            symbol: pick(item, settings.show_symbol, settings.unavailable.symbol, "questionmark")
+            tint: settings.unavailable.tint.clone()
+        }, .None, [], .None)
+    }
+
+    let current: Option<SpaceEntry> = .None
+    let listed: Vec<SpaceEntry> = []
+    let names: Vec<str> = []
+    for at in 0..rows.len() {
+        let row = rows[at].clone()
+        let is_current = row.id == shown.id
+        names.push("${row.name}${if row.focused { " focused" } else if row.visible { " visible" } else { "" }}")
+        let entry = SpaceEntry {
+            tint: settings.tint(row) ?? ""
+            bold: row.focused
+            fields: [
+                Field { name: "value", value: row.name.clone() }
+                Field { name: "name", value: row.name.clone() }
+                Field { name: "index", value: if item.kind == .Yabai { "${row.index}" } else { "${at + 1}" } }
+                Field { name: "workspaceId", value: row.id.clone() }
+                flag("active", is_current)
+                flag("focused", row.focused)
+                flag("visible", row.visible)
+                flag("fullscreen", row.fullscreen)
+            ]
+        }
+        if is_current { current = .Some(entry.clone()) }
+        if !row.fullscreen || settings.include_fullscreen { listed.push(entry) }
+    }
+    let text = if shown.fullscreen && !settings.include_fullscreen { "Fullscreen" } else { shown.name.clone() }
+    list_spaces(item, Look {
+        text: text.clone()
+        label: "Workspace $text, ${if shown.focused { "focused" } else { "visible" }}. ${std.text.join(names, ", ")}"
+        symbol: pick(item, settings.show_symbol, settings.available, "rectangle.3.group")
+        tint: settings.tint(shown)
+    }, current, listed, settings.inactive_tint)
+}

@@ -1,0 +1,42 @@
+/// Runs the script that connects Codex, Claude Code and pi to the bar.
+namespace sbar
+
+pub extern service Adapters {
+    fn adapter(for_pi: i32, mut out: [u8]) -> i64 = "sbar_adapter"
+}
+
+/// Larger than either script.
+priv const SCRIPT_BYTES: u64 = 65_536
+
+/// Writes the scripts where sbar keeps them, then runs `setup` or `doctor`. Returns its exit code.
+pub fn run_adapter(arguments: Vec<str>) -> u8 needs { Adapters, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DaemonError } {
+    let directory = expand_home("~/.cache/sbar/adapters")
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        write_script("$directory/pi.ts", 1)?
+        write_script("$directory/adapter.sh", 0)?
+        let words: Vec<str> = ["$directory/adapter.sh"]
+        for argument in arguments { words.push(argument.clone()) }
+        words.push("--sbar")
+        words.push(std.path.normalize(std.sys.Process.self_path()?))
+        let output = std.sys.Process.run_status(std.sys.Command {
+            program: "/bin/bash"
+            args: words
+            cwd: ""
+            stdout: .Inherit
+            stderr: .Inherit
+            timeout_ns: 0
+        })?
+        if output.status is .Code { code } { code } else { 1 }
+    } catch { e => fail DaemonError { message: "Could not run the agent adapter: ${std.sys.IoKind.message(e.kind)}" } }
+}
+
+/// Replaces the script at `path` whole, so that nothing running reads half of it.
+priv fn write_script(path: str, for_pi: i32) needs { Adapters, std.sys.Fs } fails { std.sys.IoError } {
+    let script: Vec<u8> = Vec.with_capacity(SCRIPT_BYTES)
+    for _ in 0..SCRIPT_BYTES { script.push(0) }
+    let length = Adapters.adapter(for_pi, mut script.items.slice_mut(0, SCRIPT_BYTES))
+    script.truncate(length.to_u64())
+    std.sys.Fs.write("$path.tmp", script)?
+    std.sys.Fs.rename("$path.tmp", path)?
+}

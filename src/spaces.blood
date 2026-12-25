@@ -42,7 +42,14 @@ pub fn shows_fullscreen(snapshot: skylight.types.SpaceSnapshot, uuid: str) -> bo
     false
 }
 
-priv struct SpaceEntry { label: str, position: Option<u64>, icon: Option<Symbol>, active: bool, fields: Vec<Field> }
+/// One of what `{{#workspaces}}` lists.
+struct SpaceEntry {
+    icon: Option<Symbol> = .None
+    /// Its color in the list, or empty for the item's own.
+    tint: str
+    bold: bool
+    fields: Vec<Field>
+}
 
 priv fn describe_space(
     settings: SpacesSettings,
@@ -64,10 +71,9 @@ priv fn describe_space(
         }
     }
     SpaceEntry {
-        label: label.clone()
-        position
         icon
-        active
+        tint: (if active { settings.active_tint.clone() } else { settings.inactive_tint.clone() }) ?? ""
+        bold: active
         fields: [
             Field { name: "value", value: label.clone() }
             Field { name: "name", value: label }
@@ -99,49 +105,55 @@ pub fn present_spaces(item: Item, settings: SpacesSettings, snapshot: skylight.t
     }
 
     let current: Option<SpaceEntry> = .None
+    let number: Option<u64> = .None
     let listed: Vec<SpaceEntry> = []
     for space in spaces {
         let active = active_id == .Some(space.id)
         let hidden = space.kind == .Fullscreen && !settings.include_fullscreen
         let position = if hidden { Option<u64>.None } else { Option<u64>.Some(listed.len()) }
         let entry = describe_space(settings, snapshot, space, position, active)
-        if active { current = .Some(entry.clone()) }
+        if active {
+            current = .Some(entry.clone())
+            number = position
+        }
         if !hidden { listed.push(entry) }
     }
 
-    let fields: Vec<Field> = []
-    let look = Look {}
-    let icon = false
-    if current is .Some(entry) {
-        fields = entry.fields.clone()
-        icon = entry.icon.is_some()
-        look = Look {
-            text: entry.label.clone()
-            label: if entry.position is .Some(at) {
-                "Space ${entry.label}, ${at + 1} of ${listed.len()}"
-            } else {
-                "Fullscreen Space active"
-            }
-            symbol: pick(item, settings.show_symbol, settings.available, "rectangle.3.group")
-            tint: settings.active_tint.clone()
-        }
-    } else {
+    let .Some(shown) = current else {
         // Without a current Space the rest cannot be trusted either.
-        listed = []
-        fields.push(Field { name: "value", value: "Spaces unavailable" })
-        look = Look {
+        return list_spaces(item, Look {
             text: "Spaces unavailable"
             label: "Spaces unavailable"
             symbol: pick(item, settings.show_symbol, settings.unavailable.symbol, "questionmark")
             tint: settings.unavailable.tint.clone()
-        }
+        }, .None, [], .None)
     }
-    fields.push(Field { name: "id", value: item.id.clone() })
-    fields.push(Field { name: "total", value: "${listed.len()}" })
-    fields.push(flag("available", current.is_some()))
+    let text = value_of(shown.fields, "value")
+    list_spaces(item, Look {
+        text: text.clone()
+        label: if number is .Some(at) { "Space $text, ${at + 1} of ${listed.len()}" } else { "Fullscreen Space active" }
+        symbol: pick(item, settings.show_symbol, settings.available, "rectangle.3.group")
+        tint: settings.active_tint.clone()
+    }, current, listed, settings.inactive_tint)
+}
 
+/// Fills in the item's text. `plain` is how it looks without any, and `current` is `.None` when there is
+/// nothing to list.
+fn list_spaces(item: Item, plain: Look, current: Option<SpaceEntry>, listed: Vec<SpaceEntry>, separator_tint: Option<str>) -> Look {
+    let look = plain.clone()
+    let named_by_icon = false
+    let fields: Vec<Field> = [
+        Field { name: "value", value: plain.text.clone() }
+        Field { name: "id", value: item.id.clone() }
+        Field { name: "total", value: "${listed.len()}" }
+        flag("available", current.is_some())
+    ]
+    if current is .Some(entry) {
+        named_by_icon = entry.icon.is_some()
+        for field in entry.fields { fields.push(field.clone()) }
+    }
     let template = if item.text is .Some(own) { own.clone() } else { Template { tokens: [.Value("value")] } }
-    let rendered = template.render_list(fields, icon, [Entry { fields: entry.fields.clone(), icon: entry.icon.is_some() } for entry in listed])
+    let rendered = template.render_list(fields, named_by_icon, [Entry { fields: entry.fields.clone(), icon: entry.icon.is_some() } for entry in listed])
     if template.has_symbol() && !rendered.symbol { look.symbol = .None }
     look.text = rendered.text.clone()
 
@@ -154,16 +166,18 @@ pub fn present_spaces(item: Item, settings: SpacesSettings, snapshot: skylight.t
     if !styled { return look }
     for run in rendered.runs {
         if run.text.is_empty() { continue }
-        let from = if run.entry is .Some(at) { Option<SpaceEntry>.Some(listed[at].clone()) } else { current.clone() }
-        let highlighted = run.entry.is_some() && !run.separator && from is .Some(entry) && entry.active
-        let span = Span {
-            text: run.text.clone()
-            tint: if run.entry.is_none() { own_tint.clone() }
-                else if highlighted { settings.active_tint.clone() ?? "" }
-                else { settings.inactive_tint.clone() ?? "" }
-            bold: highlighted
+        let span = Span { text: run.text.clone(), tint: own_tint.clone() }
+        if run.separator {
+            span.tint = separator_tint.clone() ?? ""
+        } else if run.entry is .Some(at) {
+            span.tint = listed[at].tint.clone()
+            span.bold = listed[at].bold
         }
-        if run.icon && from is .Some(entry) && entry.icon is .Some(symbol) {
+        let icon: Option<Symbol> = .None
+        if run.icon {
+            if run.entry is .Some(at) { icon = listed[at].icon.clone() } else if current is .Some(entry) { icon = entry.icon.clone() }
+        }
+        if icon is .Some(symbol) {
             span.text = ""
             span.symbol = symbol.name.clone()
             span.symbol_font = symbol.font.clone()

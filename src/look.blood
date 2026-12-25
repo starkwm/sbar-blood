@@ -14,8 +14,11 @@ pub struct Look {
     pub hidden: bool = false
     /// Shown in place of `text` unless empty.
     pub spans: Vec<Span> = []
-    /// Set for an item that looks different on each display; `on_display` works out the rest.
+    /// One of these two is set for an item that looks different on each display; `on_display` works out the rest.
     pub spaces: Option<skylight.types.SpaceSnapshot> = .None
+    pub workspaces: Option<Workspaces> = .None
+    /// The sessions to list in the item's popover while it is open.
+    pub rows: Vec<AgentRow> = []
     /// What a right-click offers.
     pub menu: Vec<MenuEntry> = []
 }
@@ -82,6 +85,9 @@ pub enum Reading {
     Calendar(CalendarState)
     Reminders(RemindersState)
     Mail(Mail)
+    /// Of yabai or AeroSpace, whichever the item is for.
+    Workspaces(Workspaces)
+    AgentActivity(AgentActivity)
 }
 
 pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
@@ -89,6 +95,11 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         let snapshot = if reading is .Spaces(found) { found.clone() } else { skylight.types.SpaceSnapshot {} }
         if settings.per_display { return Look { spaces: .Some(snapshot) } }
         return present_spaces(item, settings, snapshot, "")
+    }
+    if item.settings is .Workspaces(settings) {
+        let .Workspaces(state) = reading else { return present_missing(item) }
+        if settings.per_display { return Look { workspaces: .Some(state.clone()) } }
+        return present_workspaces(item, settings, state, "")
     }
     if item.settings is .Throughput(settings) {
         return present_throughput(item, settings, if reading is .Throughput(found) { found.clone() } else { [] })
@@ -163,6 +174,11 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         .Calendar(settings) => present_calendar(item, settings, if reading is .Calendar(state) { .Some(state.clone()) } else { .None }, mut fields)
         .Reminders(settings) => present_reminders(item, settings, if reading is .Reminders(state) { .Some(state.clone()) } else { .None }, mut fields)
         .Mail { .. } => if reading is .Mail(mail) { present_mail(item, mail, mut fields) } else { present_missing(item) }
+        .AgentActivity(settings) => if reading is .AgentActivity(activity) {
+            present_agents(item, settings, activity, mut fields, mut entries)
+        } else {
+            present_missing(item)
+        }
         .Battery(settings) => if reading is .Battery(battery) {
             present_battery(item, settings, battery, mut fields)
         } else {
@@ -188,7 +204,7 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
                 icon: if show_icon { front.pid } else { 0 }
             }
         }
-        .None | .Spaces(_) | .Throughput(_) => {
+        .None | .Spaces(_) | .Workspaces(_) | .Throughput(_) => {
             let text = if reading is .Text(found) { found.clone() } else { "" }
             Look { text: text.clone(), label: text, symbol: item.symbol.clone() }
         }
@@ -208,9 +224,13 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
 
 /// What the item shows on the display with this `Screen.uuid`.
 pub fn Look.on_display(look: Look, item: Item, uuid: str) -> Look {
-    let .Some(snapshot) = look.spaces else { return look.clone() }
-    let .Spaces(settings) = item.settings else { return look.clone() }
-    let shown = present_spaces(item, settings, snapshot, uuid)
+    let shown = if look.spaces is .Some(snapshot) && item.settings is .Spaces(settings) {
+        present_spaces(item, settings, snapshot, uuid)
+    } else if look.workspaces is .Some(state) && item.settings is .Workspaces(settings) {
+        present_workspaces(item, settings, state, uuid)
+    } else {
+        return look.clone()
+    }
     shown.menu = look.menu.clone()
     shown
 }

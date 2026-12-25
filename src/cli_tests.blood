@@ -93,3 +93,42 @@ test "keep-awake takes a duration when it starts, and microphone an operation" {
         assert (try parse_arguments(["microphone", "mute", "--duration", "1h"])) is .Err(_)
     }
 }
+
+test "agents report sends its options as version 1 JSON" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let given: Vec<str> = [
+            "agents", "report", "--socket", "/s", "--source=a", "--session", "b", "--run", "c", "--state", "idle", "--sequence", "4"
+            "--title", "--odd", "--heartbeat-seconds", "2.5",
+        ]
+        let expected = "{\"version\":1,\"sequence\":4,\"source\":\"a\",\"session\":\"b\",\"run\":\"c\",\"state\":\"idle\",\"title\":\"--odd\",\"heartbeatSeconds\":2.5}"
+        assert parse_arguments(given)? == .Send {
+            request: ipc.message.ControlRequest {
+                command: "agents"
+                arguments: ["report"]
+                value: .Some(std.json.Value.parse_bytes(std.bytes.of_str(expected))?)
+            }
+            socket: "/s"
+        }
+        assert parse_arguments(["agents", "report", "--json", "-", "--socket", "/s"])? == .ReportFile { path: "-", socket: "/s" }
+        assert parse_arguments(["agents", "dismiss", "--source", "a", "--session", "b", "--socket", "/s"])? == .Send {
+            request: ipc.message.ControlRequest { command: "agents", arguments: ["dismiss", "a", "b"] }
+            socket: "/s"
+        }
+        assert parse_arguments(["agents", "setup", "--source", "pi", "--root", "/r", "--remove", "--socket", "/s"])? == .Adapter {
+            arguments: ["setup", "--source", "pi", "--socket", "/s", "--root", "/r", "--remove"]
+        }
+    }
+}
+
+test "bad agents arguments are refused" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        for bad in [
+            "", "watch", "report --source a", "report --json - --title t", "list --source a", "dismiss --source a"
+            "setup --source pi", "doctor --source pi --remove", "report --source a --session b --run c --state idle --sequence x"
+        ] {
+            let words: Vec<str> = ["agents"]
+            for word in std.text.split_whitespace(bad) { words.push(word.clone()) }
+            assert (try parse_arguments(words)) is .Err(_)
+        }
+    }
+}

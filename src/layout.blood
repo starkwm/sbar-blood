@@ -179,6 +179,11 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
     let nodes: Vec<Node> = []
     let width: f64 = 0.0
     let y: f64 = 0.0
+    if anchor < config.items.len() && config.items[anchor].kind == .AgentActivity {
+        width = SESSION_MIN_WIDTH
+        y = add_sessions(looks[anchor].rows, config.items.len() + SECTIONS.len(), mut width, mut nodes)
+    }
+    let sessions_height = y
     for row in mut rows {
         if y > 0.0 { y += POPUP_SPACING }
         row.width = row.width.min(POPUP_MAX_WIDTH)
@@ -203,7 +208,83 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
         error: ""
         width
         height: y
+        visible_height: if sessions_height > 0.0 { y.min(SESSIONS_MAX_HEIGHT) } else { y }
         items: nodes
+    }
+}
+
+priv const SESSION_MIN_WIDTH: f64 = 320.0
+priv const SESSIONS_MAX_HEIGHT: f64 = 420.0
+priv const SESSION_SPACING: f64 = 12.0
+priv const LINE_SPACING: f64 = 3.0
+
+/// Lists agents' sessions, each with a button that dismisses it. A session's nodes have the index `first` plus its
+/// number. Widens `width` to fit, and returns the height.
+priv fn add_sessions(rows: Vec<AgentRow>, first: u64, mut width: f64, mut nodes: Vec<Node>) -> f64 needs { Bar } {
+    let dismiss = Content { text: "Dismiss", font_size: 12.0 }
+    let button = Bar.measure(dismiss)
+    button.width += 16.0
+    button.height += 6.0
+
+    let lines: Vec<(u64, Content, Size)> = []
+    for at in 0..rows.len() {
+        let row = rows[at]
+        let contents: Vec<Content> = [Content { text: row.heading.clone(), font_weight: "semibold" }]
+        for line in row.lines { contents.push(Content { text: line.clone() }) }
+        for note in row.notes { contents.push(Content { text: note.clone(), font_size: 11.0 }) }
+        for content in contents {
+            let size = Bar.measure(content)
+            width = width.max((size.width + SESSION_SPACING + button.width).min(POPUP_MAX_WIDTH))
+            lines.push((at, content.clone(), size))
+        }
+    }
+    if rows.is_empty() {
+        let content = Content { text: "No agent activity" }
+        let size = Bar.measure(content)
+        nodes.push(plain_node(first, content.text, Frame { width: size.width, height: size.height }, content))
+        return size.height
+    }
+
+    let y: f64 = 0.0
+    let last: Option<u64> = .None
+    for (at, content, size) in lines {
+        let index = first + rows[at].number
+        if last != .Some(at) {
+            if y > 0.0 { y += SESSION_SPACING - LINE_SPACING }
+            let frame = Frame { x: width - button.width, y, width: button.width, height: button.height }
+            nodes.push(Node {
+                background: "#80808033"
+                radius: 5.0
+                alignment: "center"
+                interactive: true
+                ..plain_node(index, "Dismiss ${rows[at].heading}", frame, dismiss)
+            })
+            last = .Some(at)
+        }
+        let room = width - button.width - SESSION_SPACING
+        nodes.push(plain_node(index, content.text, Frame { x: 0.0, y, width: size.width.min(room), height: size.height }, content))
+        y += size.height + LINE_SPACING
+    }
+    y - LINE_SPACING
+}
+
+/// Content with the system's own color, that a click does nothing to.
+priv fn plain_node(index: u64, label: str, frame: Frame, content: Content) -> Node {
+    Node {
+        index
+        label: label.clone()
+        frame
+        inner: frame
+        content: content.clone()
+        alignment: "leading"
+        tint: ""
+        hover_tint: ""
+        background: ""
+        hover_background: ""
+        radius: 0.0
+        interactive: false
+        divider: false
+        group: false
     }
 }
 

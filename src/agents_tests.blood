@@ -1,0 +1,184 @@
+namespace sbar
+
+/// A report with these further keys.
+priv fn agent_report(session: str, run: str, sequence: i64, state: str, extra: str = "") -> std.json.Value {
+    let text = "{\"version\":1,\"source\":\"s\",\"session\":\"$session\",\"run\":\"$run\",\"sequence\":$sequence,\"state\":\"$state\"$extra}"
+    (try std.json.Value.parse_bytes(std.bytes.of_str(text))).ok() ?? .Null
+}
+
+/// Gives the store a report, returning why it was refused, or "ok".
+priv fn give(mut store: AgentStore, value: std.json.Value, now_ms: i64 = 0) -> str {
+    try {
+        store.accept(decode_agent_report(value)?, now_ms)?
+        "ok"
+    } catch { ConfigError { message } => message }
+}
+
+priv fn agents_look(store: AgentStore, now_ms: i64, extra: str = "") -> Look needs { Bar } fails { ConfigError } {
+    look("agentActivity", extra, .AgentActivity(store.shown([AgentSettings { retention_ms: 1_000_000_000 }], now_ms)))?
+}
+
+test "reports of a run must come in order, and a new run must name the last" {
+    let store = AgentStore {}
+    assert give(mut store, agent_report("c", "one", 0, "working", ",\"replaces\":\"zero\"")).starts_with("No current run.")
+    assert give(mut store, agent_report("c", "one", 1, "working", ",\"title\":\"Build\"")) == "ok"
+    assert give(mut store, agent_report("c", "one", 1, "working", ",\"title\":\"Build\"")) == "ok"
+    assert give(mut store, agent_report("c", "one", 1, "idle")) == "Conflicting duplicate report."
+    assert give(mut store, agent_report("c", "one", 0, "idle")) == "Out-of-order report."
+    assert give(mut store, agent_report("c", "two", 0, "working")) == "New run must name the current run in replaces."
+    assert give(mut store, agent_report("c", "two", 0, "working", ",\"replaces\":\"one\"")) == "ok"
+    assert give(mut store, agent_report("c", "one", 9, "finished", ",\"replaces\":\"two\"")) == "Run has been superseded."
+    // What a report leaves out stays.
+    assert store.sessions[0].report.title == .Some("Build")
+    assert store.sessions[0].report.run == "two"
+}
+
+test "malformed reports are refused" {
+    let store = AgentStore {}
+    for value in [
+        agent_report("", "r", 0, "idle"), agent_report("a:b", "r", 0, "idle"), agent_report(std.text.repeat("x", 257), "r", 0, "idle")
+        agent_report("a", "r\\n", 0, "idle"), agent_report("a", "r", -1, "idle"), agent_report("a", "r", 0, "busy")
+        agent_report("a", "r", 0, "idle", ",\"title\":\"\\u0085\""), agent_report("a", "r", 0, "idle", ",\"heartbeatSeconds\":0")
+        std.json.Value.Null
+    ] {
+        assert give(mut store, value) != "ok"
+    }
+    assert store.sessions.is_empty()
+    // The second byte of "é" is not a control character.
+    assert give(mut store, agent_report("a", "r", 0, "idle", ",\"title\":\"é 👋\"")) == "ok"
+}
+
+test "a missed heartbeat makes a state unknown, and silence without one changes nothing" {
+    provide { fake.Bar } {
+        let store = AgentStore {}
+        give(mut store, agent_report("a", "r", 0, "working", ",\"heartbeatSeconds\":10"))
+        give(mut store, agent_report("b", "r", 0, "working"))
+        assert agents_look(store, 10_000)?.text == "2 working"
+        assert agents_look(store, 10_001)?.text == "1 working · 1 unknown"
+        give(mut store, agent_report("a", "r", 1, "working", ",\"heartbeatSeconds\":10"), 20_000)
+        assert agents_look(store, 30_000)?.text == "2 working"
+    }
+}
+
+test "the state that matters most gives the symbol and tint" {
+    provide { fake.Bar } {
+        let store = AgentStore {}
+        let settings = ",\"agentActivity\":{\"hideWhenEmpty\":false,\"tints\":{\"working\":\"#123456\"}}"
+        assert agents_look(store, 0)?.hidden
+        assert agents_look(store, 0, settings)?.text == "No agent activity"
+        give(mut store, agent_report("a", "r", 0, "idle"))
+        give(mut store, agent_report("b", "r", 0, "working"))
+        assert name_of(agents_look(store, 0)?) == "gearshape.2"
+        assert agents_look(store, 0, settings)?.tint == .Some("#123456")
+        give(mut store, agent_report("c", "r", 0, "needsInput"))
+        let look = agents_look(store, 0)?
+        assert look.text == "1 needs input · 1 working · 1 idle"
+        assert name_of(look) == "questionmark.bubble"
+        assert look.tint == .Some("#FFCC00")
+    }
+}
+
+test "agent templates list the sessions that the item's filters keep" {
+    provide { fake.Bar } {
+        let store = AgentStore {}
+        give(mut store, agent_report("a", "r", 0, "working", ",\"project\":\"/x\""))
+        give(mut store, agent_report("b", "r", 0, "idle", ",\"project\":\"/y\",\"agent\":\"codex\",\"title\":\"Fix\""), 2_000)
+        let text = ",\"text\":\"{{total}} {{idle}}{{#sessions}} {{index}} {{agent}} {{title}} {{status}} {{elapsed}} {{lastReported}}{{/sessions}}\""
+        let look = agents_look(store, 9_500, "$text,\"agentActivity\":{\"projects\":[\"/y\"]}")?
+        assert look.text == "1 1 1 codex Fix idle 7 1970-01-01T00:00:02Z"
+        assert agents_look(store, 0, ",\"agentActivity\":{\"sources\":[]}")?.hidden
+    }
+}
+
+test "a host's report hides only the session with the same identity" {
+    let store = AgentStore {}
+    give(mut store, agent_report("a", "r", 0, "working", ",\"identity\":\"i\""))
+    give(mut store, agent_report("b", "r", 0, "working", ",\"identity\":\"other\""))
+    give(mut store, agent_report("h", "r", 0, "working", ",\"identity\":\"i\",\"host\":\"T3\""))
+    let shown: Vec<str> = [each.report.session.clone() for each in store.shown([AgentSettings {}], 0).sessions]
+    assert shown == ["b", "h"]
+    // Once the host's is dismissed, the agent's own returns.
+    store.dismiss("s", "h")
+    assert store.shown([AgentSettings {}], 0).sessions.len() == 2
+}
+
+/// Sends the bar a report, returning why it was refused, or "ok".
+priv fn send_agent(mut app: App, value: std.json.Value) -> str needs { Bar, Shell, Sensors, std.sys.Clock, std.sys.Fs } {
+    let response = app.dispatch(ipc.message.ControlRequest { command: "agents", arguments: ["report"], value: .Some(value.clone()) })
+    response.error ?? "ok"
+}
+
+test "finished sessions leave the bar, and dismissed ones return with a new state" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\":\"t\",\"type\":\"text\",\"text\":\"x\"}")?
+        let app = start("")?
+        assert send_agent(mut app, agent_report("a", "r", 0, "working")) == "No active agentActivity item."
+        write_items("{\"id\":\"g\",\"type\":\"agentActivity\"}")?
+        app.reload()
+        assert labels().is_empty()
+        app.take_events()
+        assert send_agent(mut app, agent_report("a", "r", 0, "finished")) == "ok"
+        assert labels() == ["1 finished"]
+        assert [event.name.clone() for event in app.take_events()] == ["agentActivity"]
+        advance(29 * SECOND)
+        app.update()
+        assert labels() == ["1 finished"]
+        // A repeat of the same state does not start the time again.
+        send_agent(mut app, agent_report("a", "r", 1, "finished"))
+        advance(SECOND)
+        app.update()
+        assert labels().is_empty()
+
+        send_agent(mut app, agent_report("a", "r", 2, "working"))
+        app.dispatch(ipc.message.ControlRequest { command: "agents", arguments: ["dismiss", "s", "a"] })
+        assert labels().is_empty()
+        send_agent(mut app, agent_report("a", "r", 3, "working"))
+        assert labels().is_empty()
+        send_agent(mut app, agent_report("a", "r", 4, "needsInput"))
+        assert labels() == ["1 needs input"]
+
+        // Sessions outlast a reload, but not the item.
+        write_items("{\"id\":\"g\",\"type\":\"agentActivity\",\"priority\":1}")?
+        app.reload()
+        assert labels() == ["1 needs input"]
+        write_items("{\"id\":\"t\",\"type\":\"text\",\"text\":\"x\"}")?
+        app.reload()
+        write_items("{\"id\":\"g\",\"type\":\"agentActivity\"}")?
+        app.reload()
+        assert labels().is_empty()
+    }
+}
+
+test "the popover lists sessions as they change, each with a button that dismisses it" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("{\"id\":\"g\",\"type\":\"agentActivity\",\"agentActivity\":{\"staleAfter\":60}}")?
+        let app = start("")?
+        send_agent(mut app, agent_report("b", "r", 0, "working", ",\"title\":\"Fix\",\"project\":\"/p\",\"host\":\"T3\""))
+        app.click(1, 0, 0, app.generation)
+        let rows: Vec<str> = [node.label.clone() for node in fake.Control.popups()[0].items]
+        assert rows == ["Dismiss T3 · s", "T3 · s", "Fix", "working · 0s elapsed", "/p", "Last reported 0 sec ago"]
+        let button = fake.Control.popups()[0].items[0].index
+
+        // Another session that comes first does not move the button's meaning.
+        advance(61 * SECOND)
+        send_agent(mut app, agent_report("a", "r", 0, "idle"))
+        rows = [node.label.clone() for node in fake.Control.popups()[0].items]
+        assert rows.contains("working · 61s elapsed")
+        assert rows.contains("Last reported 1 min, 1 sec ago")
+        assert rows.contains("Stale report; current activity is unconfirmed")
+        app.click(1, 1, button, app.generation)
+        assert labels() == ["1 idle"]
+        assert fake.Control.popups()[0].items[0].label == "Dismiss s"
+
+        // Many sessions scroll, and the last one dismissed takes the popover with it.
+        for i in 0..20 { send_agent(mut app, agent_report("n$i", "r", 0, "idle")) }
+        let popup = fake.Control.popups()[0].clone()
+        assert popup.visible_height == 420.0
+        assert popup.height > 420.0
+        for each in popup.items {
+            if each.interactive { app.click(1, 1, each.index, app.generation) }
+        }
+        assert labels().is_empty()
+        assert fake.Control.popups().is_empty()
+    }
+}
