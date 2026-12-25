@@ -30,17 +30,15 @@ pub struct WeatherWatch {
     pub due: Option<u64> = .None
 }
 
-/// How long curl may run before the shell stops it. Its own limit is 15 seconds.
-pub const WEATHER_TIMEOUT_MS: u64 = 20_000
 /// How soon to try again after a failure, since a Mac that has just woken is often still offline.
 priv const WEATHER_RETRY_NS: u64 = 60_000_000_000
 
-/// The shell script that fetches the weather. Only numbers go into it.
-pub fn WeatherWatch.script(watch: WeatherWatch) -> str {
+/// Where to fetch the weather. Only numbers go into it.
+pub fn WeatherWatch.url(watch: WeatherWatch) -> str {
     let place = "latitude=${watch.latitude}&longitude=${watch.longitude}"
     let current = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m"
     let units = "temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime"
-    "exec /usr/bin/curl -q -fsS --max-time 15 'https://api.open-meteo.com/v1/forecast?$place&current=$current&$units'"
+    "https://api.open-meteo.com/v1/forecast?$place&current=$current&$units"
 }
 
 /// Takes in the end of a request. A failure keeps the last reading.

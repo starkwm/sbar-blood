@@ -1,5 +1,7 @@
 // Runs shell commands and plugins without blocking. Everything one can do next (write, read, exit or run
-// out of time) arrives on one kqueue, so the main loop watches a single descriptor.
+// out of time) arrives on one kqueue, so the main loop watches a single descriptor. The ends of the requests
+// in web.m arrive there too.
+#include "shell.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -41,8 +43,12 @@ typedef struct Job {
     char output[OUTPUT_LIMIT + 1];
 } Job;
 
+/// A request that has ended, waiting to be reported.
+typedef struct Fetched { struct Fetched *next; Result result; uint8_t bytes[]; } Fetched;
+
 static int queue = -1;
 static Job *jobs;
+static Fetched *fetched;
 /// The output of the result last returned by `sbar_shell_next`, kept for `sbar_shell_output`.
 static char reported[OUTPUT_LIMIT + 1];
 static size_t reported_length;
@@ -111,7 +117,10 @@ static int drain(Job *job) {
 int32_t sbar_shell_open(void) {
     if (queue >= 0) return -1;
     queue = kqueue();
-    if (queue >= 0) fcntl(queue, F_SETFD, FD_CLOEXEC);
+    if (queue < 0) return -1;
+    fcntl(queue, F_SETFD, FD_CLOEXEC);
+    // Triggered by `sbar_shell_fetched`.
+    change(0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0);
     return queue;
 }
 
@@ -269,10 +278,33 @@ void sbar_shell_write(uint32_t id, const uint8_t *bytes, size_t length) {
     if (!count) flush(job);
 }
 
-/// Kills a job, which then never returns a result.
+void sbar_shell_fetched(uint32_t id, int32_t code, const uint8_t *bytes, size_t length) {
+    bool too_long = length > OUTPUT_LIMIT;
+    if (too_long) length = 0;
+    Fetched *each = malloc(sizeof *each + length);
+    if (!each) return;
+    *each = (Fetched){.result = {
+        .job = id, .kind = too_long ? RESULT_TOO_LONG : RESULT_EXITED, .code = code, .length = (uint32_t)length,
+    }};
+    if (length) memcpy(each->bytes, bytes, length);
+    Fetched **last = &fetched;
+    while (*last) last = &(*last)->next;
+    *last = each;
+    change(0, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0);
+}
+
+/// Kills a job or stops a request, which then never returns a result.
 void sbar_shell_cancel(uint32_t id) {
     Job *job = find(id);
     if (job) end(job);
+    sbar_web_cancel(id);
+    for (Fetched **at = &fetched; *at; at = &(*at)->next) {
+        Fetched *each = *at;
+        if (each->result.job != id) continue;
+        *at = each->next;
+        free(each);
+        return;
+    }
 }
 
 /// Reads what a plugin wrote. Returns whether that makes a result, as it always does after an exit.
@@ -315,6 +347,15 @@ static bool advance(Job *job, Result *result) {
 void sbar_shell_next(Result *result) {
     *result = (Result){0};
     reported_length = 0;
+    if (fetched) {
+        Fetched *first = fetched;
+        fetched = first->next;
+        *result = first->result;
+        reported_length = result->length;
+        memcpy(reported, first->bytes, reported_length);
+        free(first);
+        return;
+    }
     // What an exited plugin left takes several results to report, with no further event.
     for (Job *job = jobs; job; job = job->next) {
         if (!job->exited) continue;
@@ -358,6 +399,12 @@ void sbar_shell_output(uint8_t *out, size_t capacity) {
 
 void sbar_shell_close(void) {
     while (jobs) end(jobs);
+    sbar_web_close();
+    while (fetched) {
+        Fetched *first = fetched;
+        fetched = first->next;
+        free(first);
+    }
     if (queue >= 0) close(queue);
     queue = -1;
 }

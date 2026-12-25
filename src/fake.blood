@@ -154,7 +154,7 @@ pub service ShellControl {
     /// The jobs now running, oldest first.
     fn running() -> Vec<Run>
     /// Reports `outcome` for the oldest job running `script`, which ends unless it only wrote. A plugin's
-    /// script is its executable and arguments, with spaces between.
+    /// script is its executable and arguments, with spaces between, and a request's is its URL.
     fn finish(script: str, outcome: sbar.Outcome)
     /// Everything sent to plugins, oldest first.
     fn written() -> Vec<str>
@@ -177,6 +177,10 @@ pub layer Shell: sbar.Shell, ShellControl {
     fn start(job: u32, words: Vec<str>) -> i32 {
         if words == ["unlaunchable"] { return 7 }
         state.with_mutex { mut s => s.running.push(Run { job, script: std.text.join(words, " "), merge_stderr: false, timeout_ms: 0 }) }
+        0
+    }
+    fn fetch(job: u32, url: str) -> i32 {
+        state.with_mutex { mut s => s.running.push(Run { job, script: url.clone(), merge_stderr: false, timeout_ms: 0 }) }
         0
     }
     fn write(_job: u32, text: str) { state.with_mutex { mut s => s.written.push(text.clone()) } }

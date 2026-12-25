@@ -78,7 +78,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - A `calendar` item changes as soon as an event starts or ends, instead of within a minute.
 - `agents report` and `agents dismiss` answer without the list of sessions, which `agents list` gives. At most 1024 sessions are kept, instead of 4096.
 - An item's `popup` text comes before the sessions in an agent activity popover.
-- A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
+- A failed weather request is tried again after a minute, instead of after `pollInterval`.
 - While a right-click menu is open, a changed configuration file or front application waits until it closes. The rest of the bar keeps updating.
 - A `spacer` inside a `group` keeps its minimum width.
 
@@ -90,7 +90,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. macOS runs a loop of its own while a menu is open, so a timer in it calls back into `src/daemon.blood` to keep the bar going. `src/shell.c` runs commands and plugins, behind the `Shell` service. `src/sensors.c` and the files declared in `src/sensors.h` read everything else the items show, behind the `Sensors` service. The scripts that `sbar agents setup` installs are in `src/adapters`, and are the same as sbar's. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. macOS runs a loop of its own while a menu is open, so a timer in it calls back into `src/daemon.blood` to keep the bar going. `src/shell.c` runs commands and plugins and `src/web.m` fetches the weather, behind the `Shell` service. `src/sensors.c` and the files declared in `src/sensors.h` read everything else the items show, behind the `Sensors` service. The scripts that `sbar agents setup` installs are in `src/adapters`, and are the same as sbar's. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), through its free API for non-commercial use.
 

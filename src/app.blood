@@ -815,7 +815,7 @@ priv fn App.fetch_weather(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
     let job = app.next_job()
     app.weather[at].due = .None
     app.weather[at].job = job
-    let error = Shell.run(job, app.weather[at].script(), false, WEATHER_TIMEOUT_MS)
+    let error = Shell.fetch(job, app.weather[at].url())
     if error != 0 { app.weather[at].finish(.Exited { code: error, output: "" }, std.sys.Clock.now()) }
 }
 
