@@ -15,7 +15,7 @@ typedef struct { uint32_t kind, display, depth, index, generation, entry; } Pack
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
 static CFRunLoopObserverRef observer;
-static id screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor;
+static id screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor, mouseMonitor;
 /// The open popovers; the one at position 0 has depth 1.
 static NSMutableArray<NSPopover *> *popovers;
 
@@ -108,13 +108,18 @@ static NSAttributedString *label(NSDictionary *content, NSColor *tint, BOOL plai
     NSArray *spans = content[@"spans"];
     if (!spans.count) return [content[@"text"] length] ? styled(content[@"text"], face, tint) : nil;
 
+    BOOL stacked = [content[@"stacked"] boolValue];
+    NSMutableArray<NSNumber *> *gaps = [NSMutableArray array];
     NSMutableAttributedString *joined = [NSMutableAttributedString new];
     for (NSDictionary *span in spans) {
         BOOL bold = [span[@"bold"] boolValue];
         NSColor *own = plain ? tint : color(span[@"tint"], tint);
         double points = [span[@"symbol_size"] doubleValue] ?: size;
         double gap = [span[@"gap"] doubleValue];
-        if (gap > 0) {
+        if (stacked && ![span[@"joined"] boolValue]) {
+            if (gaps.count) [joined appendAttributedString:styled(@"\n", face, tint)];
+            [gaps addObject:@(gap)];
+        } else if (gap > 0) {
             NSTextAttachment *space = [NSTextAttachment new];
             space.image = [NSImage imageWithSize:NSMakeSize(gap, 1) flipped:NO
                 drawingHandler:^BOOL(NSRect bounds) { return YES; }];
@@ -136,6 +141,16 @@ static NSAttributedString *label(NSDictionary *content, NSColor *tint, BOOL plai
         }
     }
     [joined addAttribute:NSParagraphStyleAttributeName value:truncating() range:NSMakeRange(0, joined.length)];
+    NSUInteger start = 0;
+    for (NSNumber *gap in gaps) {
+        if (start >= joined.length) break;
+        NSRange line = [joined.string paragraphRangeForRange:NSMakeRange(start, 0)];
+        NSMutableParagraphStyle *style = [truncating() mutableCopy];
+        style.alignment = NSTextAlignmentCenter;
+        style.paragraphSpacingBefore = start ? gap.doubleValue : 0;
+        [joined addAttribute:NSParagraphStyleAttributeName value:style range:line];
+        start = NSMaxRange(line);
+    }
     return joined.length ? joined : nil;
 }
 
@@ -197,6 +212,29 @@ static NSRect rectOf(NSDictionary *value) {
         [value[@"width"] doubleValue], [value[@"height"] doubleValue]);
 }
 
+static NSBezierPath *rounded(NSRect rect, double radius) {
+    radius = MAX(0, MIN(radius, MIN(rect.size.width, rect.size.height) / 2));
+    return [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
+}
+
+/// The soft shadow of a bar as long as its screen edge, where the system's would draw an outline.
+@interface SbarFade : NSView
+/// The edge of the screen the bar is at.
+@property(nonatomic) NSString *position;
+@end
+
+@implementation SbarFade
+- (void)drawRect:(NSRect)dirty {
+    NSColor *black = NSColor.blackColor;
+    NSGradient *gradient = [[NSGradient alloc] initWithColorsAndLocations:
+        [black colorWithAlphaComponent:0.24], 0.0, [black colorWithAlphaComponent:0.10], 0.35,
+        [black colorWithAlphaComponent:0.025], 0.7, [black colorWithAlphaComponent:0], 1.0, nil];
+    double angle = [self.position isEqual:@"top"] ? 270 : [self.position isEqual:@"bottom"] ? 90
+        : [self.position isEqual:@"right"] ? 180 : 0;
+    [gradient drawInRect:self.bounds angle:angle];
+}
+@end
+
 @interface SbarPanel : NSPanel
 @end
 
@@ -221,6 +259,9 @@ static NSRect rectOf(NSDictionary *value) {
 @property NSInteger hovered, pressed;
 - (void)click:(NSInteger)index;
 - (void)showMenu:(NSDictionary *)item at:(NSPoint)point;
+/// Lets the mouse reach what is behind the window wherever the bar has no use for it.
+- (void)updatePassThrough;
+- (BOOL)passesThrough;
 @end
 
 @implementation SbarElement
@@ -303,10 +344,36 @@ static NSRect rectOf(NSDictionary *value) {
     self.needsDisplay = YES;
 }
 
+- (BOOL)passesThrough {
+    return [self.panel[@"pass_through"] boolValue] || [self.panel[@"fade"] doubleValue] > 0;
+}
+
+- (void)updatePassThrough {
+    BOOL ignored = NO;
+    if (self.passesThrough) {
+        NSPoint point = [self convertPoint:[self.window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+        ignored = !NSPointInRect(point, self.bounds);
+        if (!ignored && [self.panel[@"pass_through"] boolValue]) {
+            ignored = YES;
+            for (NSDictionary *item in self.panel[@"items"]) {
+                if (NSPointInRect(point, rectOf(item[@"frame"]))) ignored = NO;
+            }
+        }
+    }
+    // Set even when it is NO: otherwise a window takes clicks only where it has drawn something.
+    self.window.ignoresMouseEvents = ignored;
+    if (ignored) [self updateHover:NSMakePoint(-1, -1)];
+}
+
+- (void)moved:(NSPoint)point {
+    [self updateHover:point];
+    if (self.passesThrough) [self updatePassThrough];
+}
+
 - (NSPoint)pointOf:(NSEvent *)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
-- (void)mouseMoved:(NSEvent *)event { [self updateHover:[self pointOf:event]]; }
-- (void)mouseEntered:(NSEvent *)event { [self updateHover:[self pointOf:event]]; }
-- (void)mouseExited:(NSEvent *)event { [self updateHover:NSMakePoint(-1, -1)]; }
+- (void)mouseMoved:(NSEvent *)event { [self moved:[self pointOf:event]]; }
+- (void)mouseEntered:(NSEvent *)event { [self moved:[self pointOf:event]]; }
+- (void)mouseExited:(NSEvent *)event { [self moved:NSMakePoint(-1, -1)]; }
 
 - (void)miss { post((Packet){.kind = EVENT_MISS, .depth = [self.panel[@"depth"] unsignedIntValue]}); }
 
@@ -395,7 +462,7 @@ static NSRect rectOf(NSDictionary *value) {
     if (recolored) tint = color(item[@"hover_tint"], tint);
 
     double radius = [item[@"radius"] doubleValue];
-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:radius yRadius:radius];
+    NSBezierPath *shape = rounded(frame, radius);
     NSColor *fill = color(item[@"background"], nil);
     if (hovering) {
         NSColor *hover = color(item[@"hover_background"], nil);
@@ -434,13 +501,42 @@ static NSRect rectOf(NSDictionary *value) {
 }
 
 - (void)drawRect:(NSRect)dirty {
-    NSColor *background = color(self.panel[@"background"], nil);
-    if (background) {
-        double radius = [self.panel[@"radius"] doubleValue];
-        [background setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
+    NSArray *items = self.panel[@"items"], *regions = self.panel[@"regions"];
+    if (!regions) {
+        // A popup draws its own background.
+        [self drawItems:items];
+        return;
     }
-    for (NSDictionary *item in self.panel[@"items"]) {
+    NSColor *background = color(self.panel[@"background"], nil);
+    NSBezierPath *outline = rounded(self.bounds, [self.panel[@"radius"] doubleValue]);
+    [background setFill];
+    if (background) [outline fill];
+    [outline addClip];
+    NSUInteger start = 0;
+    for (NSDictionary *region in regions) {
+        NSRect frame = rectOf(region[@"frame"]);
+        double radius = [region[@"radius"] doubleValue], width = [region[@"border_width"] doubleValue];
+        NSUInteger end = [region[@"end"] unsignedIntegerValue];
+        NSColor *fill = color(region[@"background"], nil), *border = color(region[@"border_color"], nil);
+        NSBezierPath *shape = rounded(frame, radius);
+        [NSGraphicsContext saveGraphicsState];
+        [shape addClip];
+        [fill setFill];
+        if (fill) [shape fill];
+        [self drawItems:[items subarrayWithRange:NSMakeRange(start, end - start)]];
+        if (border && width > 0) {
+            // The clip keeps the inner half of a line twice as wide.
+            shape.lineWidth = width * 2;
+            [border setStroke];
+            [shape stroke];
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        start = end;
+    }
+}
+
+- (void)drawItems:(NSArray<NSDictionary *> *)items {
+    for (NSDictionary *item in items) {
         NSInteger index = [item[@"index"] integerValue];
         BOOL dimmed = self.pressed == index;
         if (dimmed) {
@@ -458,7 +554,7 @@ static NSImage *roundedMask(double radius) {
     double side = radius * 2 + 1;
     NSImage *mask = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect bounds) {
         [NSColor.blackColor setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:bounds xRadius:radius yRadius:radius] fill];
+        [rounded(bounds, radius) fill];
         return YES;
     }];
     mask.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
@@ -547,12 +643,11 @@ static NSPanel *makePanel(void) {
     NSView *root = panel.contentView;
     SbarView *view = [[SbarView alloc] initWithFrame:root.bounds];
     view.hovered = view.pressed = -1;
-    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.blur = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
-    view.blur.autoresizingMask = view.autoresizingMask;
     view.blur.material = NSVisualEffectMaterialHUDWindow;
     view.blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     view.blur.state = NSVisualEffectStateActive;
+    [root addSubview:[SbarFade new]];
     [root addSubview:view.blur];
     [root addSubview:view];
     return panel;
@@ -633,6 +728,8 @@ void sbar_stop(void) {
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:sleepToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:wakeToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:spaceToken];
+        if (mouseMonitor) [NSEvent removeMonitor:mouseMonitor];
+        mouseMonitor = nil;
         screenToken = sleepToken = wakeToken = spaceToken = nil;
         [spaceObserver.defaults removeObserver:spaceObserver forKeyPath:spaceLayoutKey];
         spaceObserver = nil;
@@ -696,6 +793,28 @@ void sbar_measure(const uint8_t *bytes, size_t length, double *width, double *he
     }
 }
 
+/// Follows the mouse outside the bar, but only while a panel passes some of it through.
+static void watchMouse(void) {
+    BOOL wanted = NO;
+    for (NSPanel *panel in panels.allValues) {
+        wanted |= ((SbarView *)panel.contentView.subviews.lastObject).passesThrough;
+    }
+    if (wanted == (mouseMonitor != nil)) return;
+    if (!wanted) {
+        [NSEvent removeMonitor:mouseMonitor];
+        mouseMonitor = nil;
+        return;
+    }
+    mouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:
+        NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged
+        handler:^(NSEvent *event) {
+            for (NSPanel *panel in panels.allValues) {
+                SbarView *view = panel.contentView.subviews.lastObject;
+                if (view.passesThrough) [view updatePassThrough];
+            }
+        }];
+}
+
 void sbar_render(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         NSDictionary *value = parse(bytes, length);
@@ -705,18 +824,46 @@ void sbar_render(const uint8_t *bytes, size_t length) {
         NSString *level = value[@"level"];
         panel.level = [level isEqual:@"statusBar"] ? NSStatusWindowLevel
             : [level isEqual:@"screenSaver"] ? NSScreenSaverWindowLevel : NSFloatingWindowLevel;
-        NSRect frame = rectOf(value[@"frame"]);
+        // The window holds the bar and, on its inner side, the fade.
+        NSRect bar = rectOf(value[@"frame"]), frame = bar, shade;
+        NSString *position = value[@"position"];
+        double fade = [value[@"fade"] doubleValue];
+        NSRectEdge outer = [position isEqual:@"top"] ? NSMinYEdge : [position isEqual:@"bottom"] ? NSMaxYEdge
+            : [position isEqual:@"left"] ? NSMaxXEdge : NSMinXEdge;
+        if (outer == NSMinYEdge) frame.origin.y -= fade;
+        if (outer == NSMinXEdge) frame.origin.x -= fade;
+        if (outer == NSMinYEdge || outer == NSMaxYEdge) frame.size.height += fade;
+        else frame.size.width += fade;
         BOOL moved = !panel.visible || !NSEqualRects(panel.frame, frame);
         if (moved) [panel setFrame:frame display:NO];
         SbarView *view = panel.contentView.subviews.lastObject;
+        SbarFade *fader = panel.contentView.subviews.firstObject;
+        NSDivideRect((NSRect){NSZeroPoint, frame.size}, &shade, &bar, fade, outer);
+        view.frame = view.blur.frame = bar;
+        fader.frame = shade;
+        fader.hidden = fade <= 0;
+        if (![fader.position isEqual:position]) fader.needsDisplay = YES;
+        fader.position = position;
         BOOL blurred = ![value[@"background"] length];
         double radius = [value[@"radius"] doubleValue];
         if (blurred && [view.panel[@"radius"] doubleValue] != radius) view.blur.maskImage = roundedMask(radius);
         if (!blurred) view.blur.maskImage = nil;
         view.blur.hidden = !blurred;
+        BOOL shadow = [value[@"shadow"] boolValue], reshaped = shadow != panel.hasShadow || moved;
+        for (NSString *key in @[ @"background", @"radius", @"regions" ]) {
+            reshaped |= ![view.panel[key] isEqual:value[key]];
+        }
         view.panel = value;
+        panel.hasShadow = shadow;
         if (!panel.visible) [panel orderFrontRegardless];
         if (moved) joinSpace(panel);
+        if (shadow && reshaped) {
+            // The system works out the shadow from what the window has drawn.
+            [panel displayIfNeeded];
+            [panel invalidateShadow];
+        }
+        [view updatePassThrough];
+        watchMouse();
     }
 }
 
@@ -802,9 +949,11 @@ void sbar_show_popup(const uint8_t *bytes, size_t length) {
             if (!NSEqualRects(popover.positioningRect, anchor)) popover.positioningRect = anchor;
             return;
         }
+        NSString *side = popup[@"side"];
         // Items are in a flipped view, where the maximum y edge is the bottom.
         [popover showRelativeToRect:anchor ofView:owner
-                      preferredEdge:[popup[@"above"] boolValue] ? NSRectEdgeMinY : NSRectEdgeMaxY];
+                      preferredEdge:[side isEqual:@"top"] ? NSRectEdgeMinY : [side isEqual:@"left"] ? NSRectEdgeMinX
+                          : [side isEqual:@"right"] ? NSRectEdgeMaxX : NSRectEdgeMaxY];
         if (outsideMonitor) return;
         // This sees only clicks in other applications.
         outsideMonitor = [NSEvent
@@ -823,6 +972,7 @@ void sbar_retain(const uint32_t *ids, size_t count) {
             [panels[display] close];
             [panels removeObjectForKey:display];
         }
+        watchMouse();
     }
 }
 

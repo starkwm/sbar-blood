@@ -175,6 +175,8 @@ priv fn App.render_popups(mut app: App, anchors: Vec<Node>, looks: Vec<Look>) ne
         popup.display = app.popup_display
         popup.depth = depth
         popup.generation = app.generation
+        // Popovers inside a popover have no side bar to stay clear of.
+        if depth > 1 && app.config.bar.position.is_side() { popup.side = "bottom" }
         popup.error = if app.action_error is .Some(message) { message.clone() } else { "" }
         Bar.show_popup(popup)
         nodes = move popup.items

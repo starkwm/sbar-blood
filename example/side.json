@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "bar": {
+    "position": "left",
+    "width": 64,
+    "displays": "all",
+    "margin": { "top": 8, "bottom": 8, "left": 8 },
+    "shadow": true,
+    "mousePassThrough": true
+  },
+  "theme": {
+    "background": "#1A1B26EE",
+    "horizontalPadding": 4,
+    "verticalPadding": 4,
+    "cornerRadius": 12,
+    "itemSpacing": 10,
+    "itemStyle": { "tint": "#C0CAF5", "fontSize": 12, "horizontalPadding": 4, "verticalPadding": 4, "cornerRadius": 6 },
+    "regionStyle": { "background": "#24283B", "cornerRadius": 8, "verticalPadding": 6 },
+    "regions": { "right": { "background": "#1F2335", "borderColor": "#414868", "borderWidth": 1 } }
+  },
+  "items": {
+    "left": [
+      {
+        "id": "launchers",
+        "type": "group",
+        "itemSpacing": 6,
+        "children": [
+          {
+            "id": "finder",
+            "type": "text",
+            "symbol": "folder",
+            "primaryAction": { "kind": "application", "value": "com.apple.finder" }
+          },
+          {
+            "id": "terminal",
+            "type": "text",
+            "symbol": "terminal",
+            "primaryAction": { "kind": "application", "value": "com.apple.Terminal" }
+          }
+        ]
+      },
+      { "id": "separator", "type": "divider" },
+      {
+        "id": "spaces",
+        "type": "spaces",
+        "text": "{{#workspaces}}{{name}}{{/workspaces}}",
+        "spaces": { "showSymbol": false, "tints": { "active": "#7AA2F7", "inactive": "#565F89" } }
+      }
+    ],
+    "center": [
+      {
+        "id": "system",
+        "type": "popup",
+        "text": "",
+        "symbol": "gauge.with.dots.needle.50percent",
+        "children": [
+          { "id": "cpu", "type": "cpu" },
+          { "id": "memory", "type": "memory" },
+          { "id": "disk", "type": "disk" }
+        ]
+      },
+      {
+        "id": "throughput",
+        "type": "throughput",
+        "text": "{{#transfers}}{{symbol}}{{number}}{{/transfers}}",
+        "style": { "fontSize": 10 }
+      }
+    ],
+    "right": [
+      {
+        "id": "status",
+        "type": "group",
+        "itemSpacing": 4,
+        "children": [
+          { "id": "network", "type": "network", "text": "" },
+          { "id": "volume", "type": "volume", "text": "" },
+          { "id": "battery", "type": "battery", "text": "" }
+        ]
+      },
+      { "id": "clock", "type": "datetime", "format": "HH:mm", "priority": 1, "style": { "tint": "#7AA2F7" } }
+    ]
+  }
+}

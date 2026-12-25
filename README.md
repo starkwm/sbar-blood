@@ -21,6 +21,8 @@ make build
 ./sbar --config example/config.json
 ```
 
+`example/side.json` shows a side bar with styled sections.
+
 In another terminal:
 
 ```sh
@@ -32,7 +34,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 
 ## What works
 
-- **Bar:** top or bottom, height, margins, window level, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
+- **Bar:** top, bottom, left or right, size, margins, window level, shadow, mouse pass-through, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
 - **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake`, `privacy`, `inputSource`, `vpn`, `thermal` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
 - **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
@@ -50,7 +52,8 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
-- **Styling:** theme and item styles, hover colors, SF Symbols and font glyphs
+- **Side bars:** items, groups and lists run from top to bottom, and `extendToTopEdge` reaches into the menu bar's area
+- **Styling:** theme, section and item styles, hover colors, SF Symbols and font glyphs
 - **Clicks:** `primaryAction`, and `secondaryAction` in the right-click menu, with `command`, `url`, `application`, `pomodoro`, `keepAwake`, `microphone` or `inputSource`
 - **Menus:** `pomodoro`, `keepAwake`, `microphone` and `inputSource` items list their controls on a right-click
 - **Front application:** its name, and its icon with `showIcon`
@@ -59,6 +62,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## Differences from sbar
 
 - The overflow button uses the theme's item colors.
+- In a side bar, an item wider than its section is narrowed to fit instead of being cut off at both sides.
 - `query` returns the configuration as written, without filling in defaults.
 - `query --diagnostics` has no event history, and does not report a click command's exit status.
 - Click commands have no time limit.

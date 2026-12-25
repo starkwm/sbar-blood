@@ -258,6 +258,7 @@ fn present_throughput(item: Item, settings: ThroughputSettings, interfaces: Vec<
         for i in 0..parts.len() {
             let part = parts[i].clone()
             if i > 0 || (item.text.is_none() && !look.spans.is_empty()) { part.gap = ICON_GAP }
+            part.joined = i > 0
             look.spans.push(part)
         }
     }

@@ -121,8 +121,8 @@ test "each direction has its own icon, unless the item has a symbol or shows non
         let shown = look("throughput", "", transfers())?
         assert shown.symbol == .None
         assert shown.spans == [
-            Span { symbol: "arrow.down" }, Span { text: "4 KiB/s", gap: 4.0 }
-            Span { symbol: "arrow.up", gap: 4.0 }, Span { text: "30 B/s", gap: 4.0 }
+            Span { symbol: "arrow.down" }, Span { text: "4 KiB/s", gap: 4.0, joined: true }
+            Span { symbol: "arrow.up", gap: 4.0 }, Span { text: "30 B/s", gap: 4.0, joined: true }
         ]
         let right = look("throughput", ",\"symbolPosition\":\"right\"", transfers())?
         assert [span.symbol.clone() for span in right.spans] == ["", "arrow.down", "", "arrow.up"]

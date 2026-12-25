@@ -2,20 +2,44 @@
 namespace sbar
 
 /// A measured item. `size` is its content without padding.
-priv struct Placed { index: u64, width: f64, size: Size, content: Content, label: str, style: ItemStyle, menu: Vec<MenuEntry>, children: Vec<Placed> = [] }
+priv struct Placed {
+    index: u64
+    width: f64
+    size: Size
+    content: Content
+    label: str
+    style: ItemStyle
+    menu: Vec<MenuEntry>
+    children: Vec<Placed> = []
+    /// Whether the children go below each other.
+    column: bool = false
+}
 
 /// The item's height with padding.
 priv fn Placed.height(p: Placed) -> f64 { p.size.height + (p.style.vertical_padding ?? 0.0) * 2.0 }
 
-/// The bar's frame in global bottom-left coordinates. A top bar covers the menu bar; a bottom bar
-/// stays clear of the Dock.
+/// How much of a region it takes up.
+priv fn Placed.length(p: Placed, side: bool) -> f64 { if side { p.height() } else { p.width } }
+
+/// The bar's frame in global bottom-left coordinates. A top bar covers the menu bar; the others stay
+/// clear of it and the Dock.
 pub fn bar_frame(screen: Screen, settings: BarSettings) -> Frame {
     let bounds = if settings.position == .Top { screen.frame } else { screen.visible }
+    if settings.position.is_side() && settings.extend_to_top { bounds.height = screen.frame.top() - bounds.y }
     let margin = settings.margin
     let left = margin.left.min(at_least_zero(bounds.width - 1.0))
     let right = margin.right.min(at_least_zero(bounds.width - left - 1.0))
     let top = margin.top.min(at_least_zero(bounds.height - 1.0))
     let bottom = margin.bottom.min(at_least_zero(bounds.height - top - 1.0))
+    if settings.position.is_side() {
+        let width = settings.width.min(bounds.width - left - right)
+        return Frame {
+            x: if settings.position == .Left { bounds.x + left } else { bounds.right() - right - width }
+            y: bounds.y + bottom
+            width
+            height: bounds.height - top - bottom
+        }
+    }
     let height = settings.height.min(bounds.height - top - bottom)
     Frame {
         x: bounds.x + left
@@ -23,6 +47,25 @@ pub fn bar_frame(screen: Screen, settings: BarSettings) -> Frame {
         width: bounds.width - left - right
         height
     }
+}
+
+priv const FADE: f64 = 16.0
+
+/// How far a square bar's shadow fades into the screen, or 0 unless the bar spans its edge of it.
+priv fn fade_of(screen: Frame, bar: Frame, settings: BarSettings, radius: f64) -> f64 {
+    let spans = if settings.position.is_side() {
+        bar.y <= screen.y && bar.top() >= screen.top()
+    } else {
+        bar.x <= screen.x && bar.right() >= screen.right()
+    }
+    if !settings.shadow || !spans || radius > 0.0 { return 0.0 }
+    let room = match settings.position {
+        .Top => bar.y - screen.y
+        .Bottom => screen.top() - bar.top()
+        .Left => screen.right() - bar.right()
+        .Right => bar.x - screen.x
+    }
+    clamp(room, 0.0, FADE)
 }
 
 /// The left, center and right regions as (start, end). Beside a notch, center and right share the
@@ -47,31 +90,70 @@ pub fn regions(start: f64, end: f64, has_center: bool, notch: Option<(f64, f64)>
 pub fn layout_panel(config: Configuration, screen: Screen, looks: Vec<Look>, generation: u32) -> Panel needs { Bar } {
     let theme = config.theme
     let frame = bar_frame(screen, config.bar)
-    let padding = theme.horizontal_padding.min(frame.width / 2.0)
+    let side = config.bar.position.is_side()
+    let inset = Size { width: theme.horizontal_padding.min(frame.width / 2.0), height: theme.vertical_padding.min(frame.height / 2.0) }
     let has_center = false
-    for item in config.items {
-        if item.enabled && item.section == .Center { has_center = true }
+    for i in 0..config.items.len() {
+        let item = config.items[i]
+        if item.section == .Center && item.parent.is_none() && is_shown(config, i, looks) { has_center = true }
     }
-    let overlaps = screen.notch.width > 0.0 && screen.notch.y < frame.top() && screen.notch.top() > frame.y
+    let overlaps = !side && screen.notch.width > 0.0 && screen.notch.y < frame.top() && screen.notch.top() > frame.y
     let notch: Option<(f64, f64)> = if overlaps {
         .Some((screen.notch.x - frame.x, screen.notch.right() - frame.x))
     } else {
         .None
     }
-    let areas = regions(padding, frame.width - padding, has_center, notch)
+    let areas = if side {
+        regions(inset.height, frame.height - inset.height, has_center, .None)
+    } else {
+        regions(inset.width, frame.width - inset.width, has_center, notch)
+    }
     let nodes: Vec<Node> = []
-    place_section(config, .Left, areas[0], 0.0, frame.height, looks, mut nodes)
-    place_section(config, .Center, areas[1], if notch.is_some() { 0.0 } else { 0.5 }, frame.height, looks, mut nodes)
-    place_section(config, .Right, areas[2], 1.0, frame.height, looks, mut nodes)
+    let drawn: Vec<Region> = []
+    let aligns: [f64; 3] = [0.0, if notch.is_some() { 0.0 } else { 0.5 }, 1.0]
+    for i in 0..SECTIONS.len() {
+        let area = areas[i]
+        let box = if side {
+            Frame { x: inset.width, y: area.0, width: frame.width - inset.width * 2.0, height: area.1 - area.0 }
+        } else {
+            Frame { x: area.0, y: inset.height, width: area.1 - area.0, height: frame.height - inset.height * 2.0 }
+        }
+        place_section(config, SECTIONS[i], box, aligns[i], looks, mut nodes, mut drawn)
+    }
+    let fade = fade_of(screen.frame, frame, config.bar, theme.corner_radius)
     Panel {
         display: screen.id
         frame
+        position: side_name(config.bar.position)
+        shadow: config.bar.shadow && fade == 0.0
+        fade
+        pass_through: config.bar.pass_through
         level: config.bar.level.clone()
         background: own(theme.background, "")
         radius: theme.corner_radius
         generation
+        regions: drawn
         items: nodes
     }
+}
+
+priv fn side_name(position: Position) -> str {
+    match position {
+        .Top => "top"
+        .Bottom => "bottom"
+        .Left => "left"
+        .Right => "right"
+    }
+}
+
+/// Whether the item has anything to show. A group does while one of its children does.
+priv fn is_shown(config: Configuration, index: u64, looks: Vec<Look>) -> bool {
+    if !config.items[index].enabled || looks[index].hidden { return false }
+    if config.items[index].kind != .Group { return true }
+    for i in index + 1..config.items.len() {
+        if config.items[i].parent == .Some(index) && is_shown(config, i, looks) { return true }
+    }
+    false
 }
 
 priv const POPUP_SPACING: f64 = 8.0
@@ -84,9 +166,9 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
     let rows: Vec<Placed> = []
     if anchor < config.items.len() {
         text = own(config.items[anchor].popup, "")
-        rows = measure_children(config, anchor, inherited_style(config, anchor), looks)
+        rows = measure_children(config, anchor, inherited_style(config, anchor), looks, .None)
     } else {
-        for entry in measure_section(config, SECTIONS[anchor - config.items.len()], looks) {
+        for entry in measure_section(config, SECTIONS[anchor - config.items.len()], looks, .None) {
             let shown = config.items[entry.index].kind == .Spacer
             for node in beside {
                 if node.index == entry.index { shown = true }
@@ -109,7 +191,13 @@ pub fn layout_popup(config: Configuration, anchor: u64, beside: Vec<Node>, looks
         display: 0
         depth: 1
         anchor
-        above: config.bar.position == .Bottom
+        // Towards the middle of the screen.
+        side: match config.bar.position {
+            .Top => "bottom"
+            .Bottom => "top"
+            .Left => "right"
+            .Right => "left"
+        }
         generation: 0
         text
         error: ""
@@ -128,16 +216,17 @@ priv fn inherited_style(config: Configuration, index: u64) -> ItemStyle {
 
 /// In the order of their overflow buttons, whose nodes have the indexes after the last item's.
 pub const SECTIONS: [Section; 3] = [Section.Left, Section.Center, Section.Right]
-priv const OVERFLOW_WIDTH: f64 = 28.0
+/// The length of the overflow button.
+priv const OVERFLOW: f64 = 28.0
 /// How far an item with text of its own shrinks before it moves to the overflow menu.
 priv const SMALLEST_SCALE: f64 = 0.8
 
-/// The section's items, without those that are hidden.
-priv fn measure_section(config: Configuration, section: Section, looks: Vec<Look>) -> Vec<Placed> needs { Bar } {
+/// The section's items, without those that are hidden. `room` is the width of a side bar's items.
+priv fn measure_section(config: Configuration, section: Section, looks: Vec<Look>, room: Option<f64>) -> Vec<Placed> needs { Bar } {
     let placed: Vec<Placed> = []
     for i in 0..config.items.len() {
         if config.items[i].parent.is_some() || config.items[i].section != section { continue }
-        if measure_item(config, i, config.theme.item_style, looks) is .Some(entry) { placed.push(entry.clone()) }
+        if measure_item(config, i, config.theme.item_style, looks, room) is .Some(entry) { placed.push(entry.clone()) }
     }
     placed
 }
@@ -151,8 +240,8 @@ priv fn is_flexible(config: Configuration, entry: Placed) -> bool {
 }
 
 /// The least width the items take, with spacing.
-priv fn least_width(config: Configuration, placed: Vec<Placed>) -> f64 {
-    let total = total_width(placed, config.theme.item_spacing)
+priv fn least_width(config: Configuration, placed: Vec<Placed>, spacing: f64) -> f64 {
+    let total = total_length(placed, spacing, false)
     for entry in placed {
         if is_flexible(config, entry) {
             let least = (entry.width * SMALLEST_SCALE).max(entry.style.min_width ?? 0.0)
@@ -163,10 +252,11 @@ priv fn least_width(config: Configuration, placed: Vec<Placed>) -> f64 {
 }
 
 /// Shrinks flexible items until all fit. `least_width` must already fit.
-priv fn shrink(config: Configuration, available: f64, mut placed: Vec<Placed>) needs { Bar } {
-    let excess = total_width(placed, config.theme.item_spacing) - available
+priv fn shrink(config: Configuration, available: f64, spacing: f64, mut placed: Vec<Placed>) needs { Bar } {
+    let total = total_length(placed, spacing, false)
+    let excess = total - available
     if excess <= 0.0 { return }
-    let slack = total_width(placed, config.theme.item_spacing) - least_width(config, placed)
+    let slack = total - least_width(config, placed, spacing)
     for entry in mut placed {
         if !is_flexible(config, entry) { continue }
         let least = (entry.width * SMALLEST_SCALE).max(entry.style.min_width ?? 0.0)
@@ -181,53 +271,107 @@ priv fn shrink(config: Configuration, available: f64, mut placed: Vec<Placed>) n
     }
 }
 
-/// Places one region's items. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
+/// Places one section's items in `area`, along a side bar or across any other, and draws the section
+/// around them. `align` is where leftover space goes: 0 after, 1 before, 0.5 around.
 priv fn place_section(
     config: Configuration,
     section: Section,
-    area: (f64, f64),
+    area: Frame,
     align: f64,
-    height: f64,
     looks: Vec<Look>,
     mut nodes: Vec<Node>,
+    mut regions: Vec<Region>,
 ) needs { Bar } {
-    let theme = config.theme
-    let available = area.1 - area.0
-    let placed = measure_section(config, section, looks)
+    let side = config.bar.position.is_side()
+    let style = match section {
+        .Left => config.theme.left.clone()
+        .Center => config.theme.center.clone()
+        .Right => config.theme.right.clone()
+    }
+    let spacing = style.item_spacing ?? config.theme.item_spacing
+    let padding = Size { width: style.horizontal_padding.min(area.width / 2.0), height: style.vertical_padding.min(area.height / 2.0) }
+    let inner = Frame {
+        x: area.x + padding.width
+        y: area.y + padding.height
+        width: area.width - padding.width * 2.0
+        height: area.height - padding.height * 2.0
+    }
+    let available = if side { inner.height } else { inner.width }
+
+    let placed = measure_section(config, section, looks, if side { .Some(inner.width) } else { .None })
     let room = available
     let overflowing = false
-    while !placed.is_empty() && least_width(config, placed) > room {
+    while !placed.is_empty() && (if side { total_length(placed, spacing, true) } else { least_width(config, placed, spacing) }) > room {
         overflowing = true
         drop_least_important(config.items, mut placed)
-        room = available - OVERFLOW_WIDTH - if placed.is_empty() { 0.0 } else { theme.item_spacing }
+        room = available - OVERFLOW - if placed.is_empty() { 0.0 } else { spacing }
     }
     if placed.is_empty() && !overflowing { return }
-    shrink(config, room, mut placed)
+    if !side { shrink(config, room, spacing, mut placed) }
 
-    let spare = at_least_zero(room - total_width(placed, theme.item_spacing))
+    let spare = at_least_zero(room - total_length(placed, spacing, side))
     let spacers: f64 = 0.0
     for entry in placed {
         if config.items[entry.index].kind == .Spacer { spacers += 1.0 }
     }
-    let x = area.0 + if spacers > 0.0 { 0.0 } else { spare * align }
-    let limit = at_least_zero(height - theme.vertical_padding * 2.0)
+    let first = nodes.len()
+    let at = (if side { inner.y } else { inner.x }) + if spacers > 0.0 { 0.0 } else { spare * align }
     for entry in placed {
         let extra = if config.items[entry.index].kind == .Spacer { spare / spacers } else { 0.0 }
-        add_nodes(config, entry, x, height / 2.0, limit, mut nodes)
-        x += entry.width + extra + theme.item_spacing
+        if side {
+            let height = entry.height()
+            add_nodes(config, entry, inner.x + (inner.width - entry.width) / 2.0, std.f64.round(at) + height / 2.0, height, mut nodes)
+        } else {
+            add_nodes(config, entry, at, inner.y + inner.height / 2.0, inner.height, mut nodes)
+        }
+        at += entry.length(side) + extra + spacing
     }
-    if overflowing { nodes.push(overflow_button(config, section, std.f64.round(x), height / 2.0, limit)) }
+    if overflowing {
+        let width = if side { inner.width.min(OVERFLOW) } else { OVERFLOW }
+        let height = if side { OVERFLOW } else { inner.height.min(24.0) }
+        nodes.push(overflow_button(config, section, Frame {
+            x: std.f64.round(if side { inner.x + (inner.width - width) / 2.0 } else { at })
+            y: if side { std.f64.round(at) } else { inner.y + (inner.height - height) / 2.0 }
+            width
+            height
+        }))
+    }
+
+    let frame = area
+    if spacers == 0.0 {
+        // The items' own frames, since each is rounded to whole points.
+        let start = std.f64.INFINITY
+        let end: f64 = 0.0
+        for i in first..nodes.len() {
+            let node = nodes[i].frame
+            start = start.min(if side { node.y } else { node.x })
+            end = end.max(if side { node.y + node.height } else { node.right() })
+        }
+        if side {
+            frame.y = start - padding.height
+            frame.height = end - start + padding.height * 2.0
+        } else {
+            frame.x = start - padding.width
+            frame.width = end - start + padding.width * 2.0
+        }
+    }
+    regions.push(Region {
+        frame
+        background: own(style.background, "")
+        border_color: own(style.border_color, "")
+        border_width: style.border_width
+        radius: style.corner_radius
+        end: nodes.len()
+    })
 }
 
-priv fn overflow_button(config: Configuration, section: Section, x: f64, middle: f64, limit: f64) -> Node {
+priv fn overflow_button(config: Configuration, section: Section, frame: Frame) -> Node {
     let style = config.theme.item_style
-    let height = limit.min(24.0)
     let position: u64 = match section {
         .Left => 0
         .Center => 1
         .Right => 2
     }
-    let frame = Frame { x, y: middle - height / 2.0, width: OVERFLOW_WIDTH, height }
     Node {
         index: config.items.len() + position
         label: "More bar items"
@@ -247,39 +391,52 @@ priv fn overflow_button(config: Configuration, section: Section, x: f64, middle:
 }
 
 /// Measures an item and its children. `.None` when it is disabled, or a group with nothing to show.
-priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, looks: Vec<Look>) -> Option<Placed> needs { Bar } {
+/// `room` is the width it has in a side bar, where everything it lists goes in a column.
+priv fn measure_item(config: Configuration, index: u64, defaults: ItemStyle, looks: Vec<Look>, room: Option<f64>) -> Option<Placed> needs { Bar } {
     let item = config.items[index]
     let look = looks[index]
     if !item.enabled || look.hidden { return .None }
     let style = resolve(item.style, defaults)
     if look.tint.is_some() { style.tint = look.tint.clone() }
+    let side = room.is_some()
+    let padding = style.horizontal_padding ?? 0.0
     let children: Vec<Placed> = []
     if item.kind == .Group {
-        children = measure_children(config, index, resolve(item.child_style, defaults), looks)
+        let inside: Option<f64> = if room is .Some(width) {
+            .Some(at_least_zero(width.min(style.width ?? width) - padding * 2.0))
+        } else {
+            .None
+        }
+        children = measure_children(config, index, resolve(item.child_style, defaults), looks, inside)
         if children.is_empty() { return .None }
     }
     let content = content_of(item, style, look)
+    content.stacked = side
     let size = match item.kind {
-        .Divider => Size { width: 1.0, height: 16.0 }
-        .Spacer => Size { width: 8.0, height: 0.0 }
+        .Divider => if side { Size { width: 16.0, height: 1.0 } } else { Size { width: 1.0, height: 16.0 } }
+        .Spacer => if side { Size { width: 0.0, height: 8.0 } } else { Size { width: 8.0, height: 0.0 } }
         .Group => {
-            let height: f64 = 0.0
-            for entry in children { height = height.max(entry.height()) }
-            Size { width: total_width(children, item.item_spacing), height }
+            let across: f64 = 0.0
+            for entry in children { across = across.max(entry.length(!side)) }
+            let along = total_length(children, item.item_spacing, side)
+            if side { Size { width: across, height: along } } else { Size { width: along, height: across } }
         }
         _ => Bar.measure(content)
     }
-    let natural = size.width + (style.horizontal_padding ?? 0.0) * 2.0
-    let width = style.width ?? natural.max(style.min_width ?? 0.0)
-    .Some(Placed { index, width, size, content, label: look.label.clone(), style, menu: look.menu.clone(), children })
+    let width = style.width ?? (size.width + padding * 2.0).max(style.min_width ?? 0.0)
+    if room is .Some(most) {
+        width = width.min(most)
+        size.width = size.width.min(at_least_zero(width - padding * 2.0))
+    }
+    .Some(Placed { index, width, size, content, label: look.label.clone(), style, menu: look.menu.clone(), children, column: side })
 }
 
-priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, looks: Vec<Look>) -> Vec<Placed> needs { Bar } {
+priv fn measure_children(config: Configuration, parent: u64, defaults: ItemStyle, looks: Vec<Look>, room: Option<f64>) -> Vec<Placed> needs { Bar } {
     let children: Vec<Placed> = []
     let i = parent + 1
     while i < config.items.len() {
         if config.items[i].parent == .Some(parent) {
-            if measure_item(config, i, defaults, looks) is .Some(entry) { children.push(entry.clone()) }
+            if measure_item(config, i, defaults, looks, room) is .Some(entry) { children.push(entry.clone()) }
         }
         i += 1
     }
@@ -323,6 +480,11 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
         width: entry.width - padding * 2.0
         height: inner_height
     }
+    if item.kind == .Divider {
+        // The line keeps its size however wide the item is.
+        inner.x = x + (entry.width - entry.size.width) / 2.0
+        inner.width = entry.size.width
+    }
     let alignment = own(style.alignment, "center")
     nodes.push(Node {
         index: entry.index
@@ -349,15 +511,22 @@ priv fn add_nodes(config: Configuration, entry: Placed, start: f64, middle: f64,
         "trailing" => spare
         _ => spare / 2.0
     }
+    let child_y = inner.y
     for child_entry in entry.children {
-        add_nodes(config, child_entry, child_x, middle, inner_height, mut nodes)
-        child_x += child_entry.width + item.item_spacing
+        if entry.column {
+            let height = child_entry.height()
+            add_nodes(config, child_entry, child_x + (entry.size.width - child_entry.width) / 2.0, child_y + height / 2.0, height, mut nodes)
+            child_y += height + item.item_spacing
+        } else {
+            add_nodes(config, child_entry, child_x, middle, inner_height, mut nodes)
+            child_x += child_entry.width + item.item_spacing
+        }
     }
 }
 
-priv fn total_width(placed: Vec<Placed>, spacing: f64) -> f64 {
+priv fn total_length(placed: Vec<Placed>, spacing: f64, side: bool) -> f64 {
     let total: f64 = 0.0
-    for entry in placed { total += entry.width }
+    for entry in placed { total += entry.length(side) }
     if placed.is_empty() { 0.0 } else { total + (placed.len() - 1).to_f64() * spacing }
 }
 

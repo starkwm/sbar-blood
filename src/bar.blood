@@ -14,6 +14,8 @@ pub struct Span {
     pub bold: bool = false
     /// Points of empty space before it.
     pub gap: f64 = 0.0
+    /// Whether it stays on the line of the span before it when the content is `stacked`.
+    pub joined: bool = false
 }
 
 /// Symbol and text drawn together. An empty string leaves that part out.
@@ -22,6 +24,8 @@ pub struct Content {
     pub text: str = ""
     /// Drawn in place of `text` unless empty.
     pub spans: Vec<Span> = []
+    /// Whether spans go below each other.
+    pub stacked: bool = false
     /// An SF Symbol name, or literal text when `symbol_font` is set.
     pub symbol: str = ""
     pub symbol_font: str = ""
@@ -85,15 +89,37 @@ pub struct Node {
     pub menu: Vec<MenuEntry> = []
 }
 
+/// The background and border around a section's items, which it clips.
+@derive(Eq, std.Json)
+pub struct Region {
+    /// In top-left panel coordinates.
+    pub frame: Frame
+    pub background: str
+    pub border_color: str
+    pub border_width: f64
+    pub radius: f64
+    /// The position in `Panel.items` after its last. Its first follows the last of the region before.
+    pub end: u64
+}
+
 @derive(Eq, std.Json)
 pub struct Panel {
     pub display: u32
     pub frame: Frame
+    /// The edge of the screen it is at: "top", "bottom", "left" or "right".
+    pub position: str
+    /// Whether the window casts the system's shadow.
+    pub shadow: bool
+    /// How far a soft shadow reaches from the bar's inner edge, for a bar as long as its screen edge.
+    pub fade: f64
+    /// Whether clicks between items reach what is behind the bar.
+    pub pass_through: bool
     pub level: str
     pub background: str
     pub radius: f64
     /// Clicks carry this back, so one made under an earlier configuration can be ignored.
     pub generation: u32
+    pub regions: Vec<Region>
     pub items: Vec<Node>
 }
 
@@ -105,8 +131,8 @@ pub struct Popup {
     pub depth: u64
     /// The `index` of the item it points at, one level up.
     pub anchor: u64
-    /// Whether it opens above its item.
-    pub above: bool
+    /// The side of its item it opens on: "top", "bottom", "left" or "right".
+    pub side: str
     pub generation: u32
     pub text: str
     pub error: str

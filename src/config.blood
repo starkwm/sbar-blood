@@ -10,7 +10,9 @@ pub const DEFAULT_CONFIG: str = "{\"schemaVersion\":1,\"bar\":{},\"items\":{\"le
 pub struct ConfigError { pub message: str }
 
 @derive(Copy, Eq, Show)
-pub enum Position { Top, Bottom }
+pub enum Position { Top, Bottom, Left, Right }
+
+pub fn Position.is_side(position: Position) -> bool { position == .Left || position == .Right }
 
 @derive(Copy, Eq, Show)
 pub enum Displays { Main, All, Selected }
@@ -351,6 +353,13 @@ pub struct Margin { pub top: f64 = 0.0, pub bottom: f64 = 0.0, pub left: f64 = 0
 pub struct BarSettings {
     pub position: Position = .Top
     pub height: f64 = 32.0
+    /// The width of a side bar, which has no use for `height`.
+    pub width: f64 = 32.0
+    /// Whether a side bar reaches into the menu bar's area.
+    pub extend_to_top: bool = false
+    pub shadow: bool = false
+    /// Whether clicks between items reach what is behind the bar.
+    pub pass_through: bool = false
     pub margin: Margin = Margin {}
     pub displays: Displays = .All
     pub display_ids: Vec<u32> = []
@@ -383,6 +392,22 @@ pub struct Theme {
     pub corner_radius: f64 = 0.0
     pub item_spacing: f64 = 10.0
     pub item_style: ItemStyle = ItemStyle {}
+    /// The three sections. In a side bar they are the top, middle and bottom.
+    pub left: RegionStyle = RegionStyle {}
+    pub center: RegionStyle = RegionStyle {}
+    pub right: RegionStyle = RegionStyle {}
+}
+
+@derive(Eq, Show)
+pub struct RegionStyle {
+    pub background: Option<str> = .None
+    pub corner_radius: f64 = 0.0
+    pub horizontal_padding: f64 = 0.0
+    pub vertical_padding: f64 = 0.0
+    pub border_color: Option<str> = .None
+    pub border_width: f64 = 0.0
+    /// `.None` for the theme's.
+    pub item_spacing: Option<f64> = .None
 }
 
 @derive(Eq, Show)
@@ -581,15 +606,8 @@ priv fn decode_bar(value: std.json.Value) -> BarSettings fails { ConfigError } {
     let position = match choice(value, "bar", "position", ["top", "bottom", "left", "right"])? ?? "top" {
         "top" => Position.Top
         "bottom" => Position.Bottom
-        _ => fail unsupported("bar.position", "A side bar")
-    }
-    for key in ["shadow", "mousePassThrough", "extendToTopEdge"] {
-        if boolean(value, "bar", key)? == .Some(true) { fail unsupported("bar.$key", "This setting") }
-    }
-
-    let height = number(value, "bar", "height")? ?? 32.0
-    if height < 20.0 || height > 96.0 {
-        fail invalid("bar.height", "$height is outside the supported range of 20...96.")
+        "left" => Position.Left
+        _ => Position.Right
     }
     let margin = if child(value, "margin") is .Some(edges) {
         require_object(edges, "bar.margin")?
@@ -622,7 +640,11 @@ priv fn decode_bar(value: std.json.Value) -> BarSettings fails { ConfigError } {
     }
     BarSettings {
         position
-        height
+        height: thickness(value, "height")?
+        width: thickness(value, "width")?
+        extend_to_top: boolean(value, "bar", "extendToTopEdge")? ?? false
+        shadow: boolean(value, "bar", "shadow")? ?? false
+        pass_through: boolean(value, "bar", "mousePassThrough")? ?? false
         margin
         displays
         display_ids: ids
@@ -630,11 +652,17 @@ priv fn decode_bar(value: std.json.Value) -> BarSettings fails { ConfigError } {
     }
 }
 
+priv fn thickness(bar: std.json.Value, key: str) -> f64 fails { ConfigError } {
+    let points = number(bar, "bar", key)? ?? 32.0
+    if points < 20.0 || points > 96.0 { fail invalid("bar.$key", "$points is outside the supported range of 20...96.") }
+    points
+}
+
 priv fn decode_theme(value: std.json.Value) -> Theme fails { ConfigError } {
     require_object(value, "theme")?
-    for key in ["regionStyle", "regions"] {
-        if child(value, key).is_some() { fail unsupported("theme.$key", "Region styling") }
-    }
+    let shared = decode_region(value, "theme", "regionStyle", RegionStyle {})?
+    let regions = child(value, "regions") ?? std.json.Value.Null
+    if !regions.is_null() { require_object(regions, "theme.regions")? }
     Theme {
         background: color(value, "theme", "background")?
         horizontal_padding: ranged(value, "theme", "horizontalPadding", 96.0)? ?? 10.0
@@ -642,6 +670,28 @@ priv fn decode_theme(value: std.json.Value) -> Theme fails { ConfigError } {
         corner_radius: ranged(value, "theme", "cornerRadius", 48.0)? ?? 0.0
         item_spacing: ranged(value, "theme", "itemSpacing", 96.0)? ?? 10.0
         item_style: decode_style(value, "theme", "itemStyle")?
+        left: decode_region(regions, "theme.regions", "left", shared)?
+        center: decode_region(regions, "theme.regions", "center", shared)?
+        right: decode_region(regions, "theme.regions", "right", shared)?
+    }
+}
+
+/// Reads a section's style, taking what it leaves out from `shared`.
+priv fn decode_region(parent: std.json.Value, parent_path: str, key: str, shared: RegionStyle) -> RegionStyle fails { ConfigError } {
+    let .Some(value) = child(parent, key) else { return shared.clone() }
+    let path = "$parent_path.$key"
+    require_object(value, path)?
+    let background = color(value, path, "background")?
+    let border_color = color(value, path, "borderColor")?
+    let item_spacing = ranged(value, path, "itemSpacing", 96.0)?
+    RegionStyle {
+        background: if background.is_some() { background } else { shared.background.clone() }
+        corner_radius: ranged(value, path, "cornerRadius", 48.0)? ?? shared.corner_radius
+        horizontal_padding: ranged(value, path, "horizontalPadding", 96.0)? ?? shared.horizontal_padding
+        vertical_padding: ranged(value, path, "verticalPadding", 48.0)? ?? shared.vertical_padding
+        border_color: if border_color.is_some() { border_color } else { shared.border_color.clone() }
+        border_width: ranged(value, path, "borderWidth", 48.0)? ?? shared.border_width
+        item_spacing: if item_spacing.is_some() { item_spacing } else { shared.item_spacing }
     }
 }
 
