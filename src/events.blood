@@ -1,0 +1,88 @@
+/// What the bar tells `sbar subscribe` and `query --diagnostics`.
+namespace sbar
+
+@derive(Copy, Eq, Show)
+pub enum EventKind { Configuration, Trigger, Provider }
+
+@derive(Eq, Show)
+pub struct RuntimeEvent { pub kind: EventKind, pub name: str, pub value: Option<std.json.Value> = .None }
+
+/// The text last reported for a provider, or for an item that has a value of its own.
+@derive(Eq)
+pub struct Reported { pub kind: ItemType, pub name: str, pub text: str }
+
+/// How many events `query --diagnostics` lists.
+pub const RECENT_EVENTS: u64 = 100
+
+pub fn RuntimeEvent.to_json(event: RuntimeEvent) -> std.json.Value {
+    let kind = match event.kind {
+        .Configuration => "configuration"
+        .Trigger => "trigger"
+        .Provider => "provider"
+    }
+    let out = std.json.object()
+    out.push("kind", .Str { value: kind })
+    out.push("name", .Str { value: event.name.clone() })
+    if event.value is .Some(value) { out.push("value", value) }
+    out.finish()
+}
+
+/// What the events of an item's provider are called: its type, or its ID when it shares no value with
+/// other items. An item without a provider has none.
+pub fn event_name(item: Item) -> Option<str> {
+    match item.kind {
+        .Command | .Plugin | .Disk | .Weather => .Some(item.id.clone())
+        .FrontApplication => .Some("frontApplication")
+        .Battery => .Some("battery")
+        .Volume => .Some("volume")
+        .Network => .Some("network")
+        .Cpu => .Some("cpu")
+        .Memory => .Some("memory")
+        .Throughput => .Some("throughput")
+        .Media => .Some("media")
+        .Pomodoro => .Some("pomodoro")
+        .Spaces => .Some("spaces")
+        .Bluetooth => .Some("bluetooth")
+        .AudioDevice => .Some("audioDevice")
+        .Microphone => .Some("microphone")
+        .KeepAwake => .Some("keepAwake")
+        .Privacy => .Some("privacy")
+        .InputSource => .Some("inputSource")
+        .Vpn => .Some("vpn")
+        .Thermal => .Some("thermal")
+        .Text | .Datetime | .Countdown | .Divider | .Spacer | .Group | .Popup => .None
+    }
+}
+
+/// The text of a provider's value, whatever the item's own `text` and settings make of it.
+pub fn event_text(item: Item, reading: Reading) -> str needs { Bar } {
+    let plain = Item { text: .None, ..item.clone() }
+    match reading {
+        .Command(state) => {
+            let output = match item.settings {
+                .Command(command) => command.output.clone()
+                .Plugin(plugin) => plugin.output.clone()
+                _ => OutputSettings {}
+            }
+            if state.status == .Failure && output.on_error != .KeepLast { return state.error.clone() }
+            if state.last_success is .Some(value) { return value.text.clone() }
+            return if state.error.is_empty() { "…" } else { state.error.clone() }
+        }
+        .Battery(battery) => {
+            let .Some(level) = battery.percentage else { return "AC power" }
+            return "${if battery.charging { "⚡ " } else { "" }}$level%"
+        }
+        .Disk(space) => if space.is_none() { return "Disk —" }
+        .Throughput(interfaces) => {
+            let .Some(rate) = total_rate(interfaces, [], 1) else { return "Throughput —" }
+            let (download, down_unit) = format_rate(rate.download, false)
+            let (upload, up_unit) = format_rate(rate.upload, false)
+            return "↓$download $down_unit ↑$upload $up_unit"
+        }
+        .Weather { .. } => if item.settings is .Weather(settings) {
+            plain.settings = .Weather(WeatherSettings { fahrenheit: false, ..settings.clone() })
+        }
+        _ => if (try decode_settings(.Null, "", item.kind)) is .Ok(standard) { plain.settings = standard.clone() }
+    }
+    present(plain, reading).text
+}

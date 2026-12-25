@@ -21,12 +21,14 @@ make build
 ./sbar --config example/config.json
 ```
 
-`example/side.json` shows a side bar with styled sections.
+`example/side.json` shows a side bar with styled sections, and `example/plugin.json` a plugin.
 
 In another terminal:
 
 ```sh
 ./sbar query --diagnostics --socket example/control.sock
+./sbar set title popup "Hello" --socket example/control.sock
+./sbar subscribe --socket example/control.sock
 ./sbar stop --socket example/control.sock
 ```
 
@@ -35,7 +37,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top, bottom, left or right, size, margins, window level, shadow, mouse pass-through, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake`, `privacy`, `inputSource`, `vpn`, `thermal` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake`, `privacy`, `inputSource`, `vpn`, `thermal`, `plugin` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
 - **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
 - **Throughput:** chosen interfaces, bytes or bits, smoothing, and `{{#transfers}}` lists
@@ -50,23 +52,25 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **VPN:** services registered with macOS, and `{{#services}}` lists
 - **Thermal:** thermal pressure and Low Power Mode, hidden while neither applies
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
+- **Plugins:** programs that keep running, read a JSON line for each `trigger` and write a JSON line for each change to what they show. One that exits starts again after a growing delay.
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
+- **Runtime changes:** `sbar set` changes an item until the configuration is next read
+- **Events:** `sbar subscribe` streams configuration changes, triggers and provider values, and `query --diagnostics` lists the last 100
 - **Popovers:** `popup` text and `children`, including popovers inside popovers
 - **Side bars:** items, groups and lists run from top to bottom, and `extendToTopEdge` reaches into the menu bar's area
 - **Styling:** theme, section and item styles, hover colors, SF Symbols and font glyphs
 - **Clicks:** `primaryAction`, and `secondaryAction` in the right-click menu, with `command`, `url`, `application`, `pomodoro`, `keepAwake`, `microphone` or `inputSource`
 - **Menus:** `pomodoro`, `keepAwake`, `microphone` and `inputSource` items list their controls on a right-click
 - **Front application:** its name, and its icon with `showIcon`
-- **Commands:** `start`, `validate`, `query`, `trigger`, `pomodoro`, `keep-awake`, `microphone`, `reload` and `stop`
+- **Commands:** `start`, `validate`, `query`, `set`, `trigger`, `subscribe`, `pomodoro`, `keep-awake`, `microphone`, `reload` and `stop`
 
 ## Differences from sbar
 
 - The overflow button uses the theme's item colors.
 - In a side bar, an item wider than its section is narrowed to fit instead of being cut off at both sides.
 - `query` returns the configuration as written, without filling in defaults.
-- `query --diagnostics` has no event history, and does not report a click command's exit status.
+- `query --diagnostics` does not report a click command's exit status.
 - Click commands have no time limit.
-- `trigger` checks its optional JSON, but nothing uses it yet: there are no plugins or `subscribe`.
 - A `cpu` or `throughput` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
 - While a right-click menu is open, the bar does not update or answer commands.
@@ -80,7 +84,7 @@ make lint
 make test
 ```
 
-`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands, behind the `Shell` service. `src/sensors.c` and the files declared in `src/sensors.h` read everything else the items show, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
+`src/shim.m` holds the AppKit code, behind the `Bar` service in `src/bar.blood`. `src/shell.c` runs commands and plugins, behind the `Shell` service. `src/sensors.c` and the files declared in `src/sensors.h` read everything else the items show, behind the `Sensors` service. Tests use the in-memory fakes in `src/fake.blood`. The run loop, application changes, Space queries, file watching and control socket come from [stark-blood](https://github.com/starkwm/stark-blood).
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), through its free API for non-commercial use.
 

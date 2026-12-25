@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "bar": { "position": "top", "height": 34 },
+  "theme": { "background": "#1E1E2EF2", "horizontalPadding": 12, "itemStyle": { "tint": "#CDD6F4" } },
+  "items": {
+    "left": [
+      {
+        "id": "last-event",
+        "type": "plugin",
+        "text": "Last event: {{value}}",
+        "plugin": { "executable": "example/last-event.sh" }
+      }
+    ],
+    "right": [{ "id": "clock", "type": "datetime", "format": "HH:mm:ss" }]
+  }
+}

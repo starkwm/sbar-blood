@@ -1,0 +1,148 @@
+namespace sbar
+
+priv const PLUGIN: str = "{\"id\": \"p\", \"type\": \"plugin\", \"plugin\": {\"executable\": \"run\", \"arguments\": [\"it\"]}}"
+
+/// Gives the app what the plugin "run it" wrote or how it ended.
+priv fn plugin_did(mut app: App, outcome: Outcome) needs { Bar, Shell, fake.ShellControl, std.sys.Clock } {
+    fake.ShellControl.finish("run it", outcome)
+    while Shell.next() is .Some(report) { app.finish(report) }
+}
+
+priv fn wrote(lines: str) -> Outcome { .Wrote { lines: lines.clone() } }
+
+/// The events since the last call, without the kind.
+priv fn heard(mut app: App) -> Vec<str> {
+    [
+        if event.value is .Some(value) { "${event.name} ${std.json.encode(value)}" } else { event.name.clone() }
+        for event in app.take_events()
+    ]
+}
+
+test "a plugin hears of its start and of every trigger, and shows its last line" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items(PLUGIN)?
+        let app = start("")?
+        assert scripts() == ["run it"]
+        assert labels() == ["…"]
+        app.dispatch(ipc.message.ControlRequest { command: "trigger", arguments: ["go"], value: .Some(.Bool { value: true }) })
+        app.trigger("large", .Some(.Str { value: std.text.repeat("x", 65_536) }))
+        assert fake.ShellControl.written() == [
+            "{\"version\":1,\"event\":\"start\"}\n"
+            "{\"version\":1,\"event\":\"go\",\"value\":true}\n"
+        ]
+        plugin_did(mut app, wrote("{\"text\":\"one\"}\n{\"text\":\"two\"}\n"))
+        assert labels() == ["two"]
+        // A new look leaves it running, and a new argument does not.
+        write_items(PLUGIN.replace("]}", "], \"maxLength\": 2}"))?
+        app.reload()
+        assert labels() == ["t…"]
+        assert fake.ShellControl.written().len() == 2
+        write_items(PLUGIN.replace("it", "on"))?
+        app.reload()
+        assert scripts() == ["run on"]
+        assert labels() == ["…"]
+        app.suspend()
+        assert scripts().is_empty()
+        app.resume()
+        assert scripts() == ["run on"]
+    }
+}
+
+test "a plugin that ends starts again after a growing delay" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items(PLUGIN)?
+        let app = start("")?
+        for seconds in [1u64, 2, 4, 8, 16, 30, 30] {
+            plugin_did(mut app, .Exited { code: 3, output: "" })
+            assert labels() == ["Process exited with status 3."]
+            assert app.next_due_ns() == .Some(seconds * 1_000_000_000)
+            advance(seconds.to_i64() * SECOND)
+            app.run_due()
+            assert scripts() == ["run it"]
+        }
+        plugin_did(mut app, wrote("{\"text\":\"good\"}\n"))
+        advance(30 * SECOND)
+        // It stops when it writes anything else.
+        plugin_did(mut app, wrote("good\n"))
+        assert scripts().is_empty()
+        assert labels() == ["Plugin emitted an invalid JSON message."]
+        assert app.next_due_ns() == .Some(1_000_000_000)
+
+        // One that ends well keeps its value, and `restart` can leave it at that.
+        write_items(PLUGIN.replace("]}", "], \"restart\": false}"))?
+        app.reload()
+        plugin_did(mut app, wrote("{\"text\":\"last\"}\n"))
+        plugin_did(mut app, .Exited { code: 0, output: "" })
+        assert labels() == ["last"]
+        assert app.next_due_ns() == .None
+    }
+}
+
+test "plugin settings are checked" {
+    provide { fake.Bar } {
+        assert settings_error("plugin", "\"executable\":\" \"") == "items.left[0].plugin.executable: Must not be blank."
+        assert settings_error("plugin", "\"executable\":\"x\",\"arguments\":[1]") == "items.left[0].plugin.arguments[0]: Expected a string."
+        assert settings_error("plugin", "\"executable\":\"x\",\"maxLength\":4097") == "items.left[0].plugin.maxLength: Must be between 1 and 4096."
+        assert item_error("{\"id\":\"a\",\"type\":\"plugin\"}") == "items.left[0].plugin: Plugin settings are required."
+    }
+}
+
+test "set changes one property until the configuration is read again" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        write_items("""
+{"id": "p", "type": "popup", "children": [{"id": "a", "type": "text", "text": "a", "symbol": "star"}, {"id": "b", "type": "text", "text": "b"}]},
+{"id": "c", "type": "command", "command": {"script": "slow"}}
+""")?
+        let app = start("")?
+        let job = fake.ShellControl.running()[0].job
+        app.click(1, 0, 0, app.generation)
+        let _ = app.take_events()
+
+        app.set_item("b", "enabled", .Bool { value: false })?
+        // The popover stays open, and the command keeps running.
+        assert [node.label.clone() for node in fake.Control.popups()[0].items] == ["a"]
+        assert fake.ShellControl.running()[0].job == job
+        assert heard(mut app) == ["configuration"]
+        app.set_item("b", "enabled", .Bool { value: false })?
+        assert heard(mut app).is_empty()
+
+        app.set_item("a", "symbol", .Null)?
+        assert app.config.items[1].symbol.is_none()
+        assert app.dispatch(ipc.message.ControlRequest { command: "set", arguments: ["a", "priority"], value: .Some(.Bool { value: true }) }).error
+            == .Some("items.left[0].children[0].priority: Expected a number.")
+        assert app.dispatch(ipc.message.ControlRequest { command: "set", arguments: ["a", "text"], value: .Some(.Null) }).error
+            == .Some("Property cannot be changed at runtime.")
+        assert app.dispatch(ipc.message.ControlRequest { command: "set", arguments: ["z", "popup"], value: .Some(.Null) }).error
+            == .Some("Unknown item ID: z")
+
+        app.reload()
+        assert app.config.items[1].symbol.is_some()
+        assert app.config.items[2].enabled
+    }
+}
+
+test "events report each provider's value once, whatever its items show" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        fake.SensorControl.set_battery(.Some(Battery { percentage: .Some(80), charging: true, plugged_in: true }))
+        write_items("""
+{"id": "b1", "type": "battery", "text": "{{percentage}}"},
+{"id": "b2", "type": "battery"},
+{"id": "c", "type": "command", "text": "Load {{value}}", "command": {"script": "load"}, "refresh": {"mode": "manual"}},
+{"id": "t", "type": "datetime"}
+""")?
+        let app = start("")?
+        // The first configuration, which App.new reads, is a change too.
+        assert heard(mut app) == ["configuration", "battery \"⚡ 80%\"", "c \"…\""]
+        complete(mut app, "load", "1.5")
+        app.update()
+        assert heard(mut app) == ["c \"1.5\""]
+        fake.SensorControl.set_battery(.Some(Battery { percentage: .Some(81), charging: false, plugged_in: false }))
+        app.sense()
+        app.sense()
+        assert heard(mut app) == ["battery \"81%\""]
+
+        for _ in 0..RECENT_EVENTS { app.trigger("go") }
+        assert app.recent.len() == RECENT_EVENTS
+        assert app.recent[0].name == "go"
+    }
+}

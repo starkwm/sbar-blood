@@ -1,7 +1,7 @@
 namespace sbar
 
 /// Waits up to five seconds for the next result.
-priv fn wait() -> Option<Finished> needs { Shell, std.sys.Clock } {
+priv fn wait() -> Option<Report> needs { Shell, std.sys.Clock } {
     for _ in 0..500 {
         if Shell.next() is .Some(finished) { return .Some(finished) }
         std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
@@ -17,9 +17,20 @@ priv fn outcome_of(script: str, merge: bool = true, timeout_ms: u64 = 4_000) -> 
 
 priv fn exit(code: i32, output: str) -> Option<Outcome> { .Some(.Exited { code, output: output.clone() }) }
 
+/// Runs a script as a plugin that is sent `messages`. Returns everything it wrote, and how it ended.
+priv fn converse(script: str, messages: Vec<str> = []) -> (str, Option<Outcome>) needs { Shell, std.sys.Clock } {
+    let written = ""
+    if Shell.start(9, ["/bin/sh", "-c", script.clone()]) != 0 { return (written, .None) }
+    for message in messages { Shell.write(9, message) }
+    while wait() is .Some(report) {
+        if report.outcome is .Wrote { lines } { written.push(lines) } else { return (written, .Some(report.outcome.clone())) }
+    }
+    (written, .None)
+}
+
 // One test, because the runner is shared by the whole process.
 test "scripts run, fail, time out and stop with everything they started" {
-    provide { Spawner, Shell.Live, std.sys.Clock.Live } {
+    provide { std.sys.SystemEnv, Spawner, Shell.Live, std.sys.Clock.Live } {
         assert Shell.open().is_some()
         defer Shell.close()
         assert outcome_of("printf out; printf err >&2") == exit(0, "outerr")
@@ -38,7 +49,19 @@ test "scripts run, fail, time out and stop with everything they started" {
         assert Shell.run(2, "sleep 0.1; printf a", true, 4_000) == 0
         assert Shell.run(3, "sleep 0.2; printf b", true, 4_000) == 0
         Shell.cancel(2)
-        assert wait() == .Some(Finished { job: 3, outcome: .Exited { code: 0, output: "b" } })
+        assert wait() == .Some(Report { job: 3, outcome: .Exited { code: 0, output: "b" } })
         assert Shell.next() == .None
+
+        // Plugins report whole lines as they write them.
+        let echo = r"for i in 1 2; do read line; echo $line; done; exit 3"
+        assert converse(echo, ["one\n", "two\n"]) == ("one\ntwo\n", exit(3, ""))
+        assert converse("printf 'a\nb'") == ("a\n", .Some(.Unfinished))
+        assert converse("head -c 65537 /dev/zero | tr '\\0' x") == ("", .Some(.TooLong))
+        assert converse("sleep 20 & echo done") == ("done\n", exit(0, ""))
+        // More than a pipe holds waits until the plugin reads it, and closing its input does no harm.
+        let long = std.text.repeat("x", 60_000)
+        assert converse("sleep 0.1; head -c 180000 | wc -c | tr -d ' '", [long.clone(), long.clone(), long.clone()]) == ("180000\n", exit(0, ""))
+        assert converse("exec <&-; sleep 0.1; echo ok", [long.clone(), long]) == ("ok\n", exit(0, ""))
+        assert Shell.start(9, ["/missing/plugin"]) == 2
     }
 }

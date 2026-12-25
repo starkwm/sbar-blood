@@ -7,6 +7,7 @@ priv const RELOAD: u64 = 3
 priv const DUE: u64 = 4
 priv const SECOND_NS: u64 = 1_000_000_000
 priv const RELOAD_DELAY_NS: u64 = 100_000_000
+priv const REPORTS_PER_TURN: u64 = 32
 
 @derive(Eq, Show)
 pub struct DaemonError { pub message: str }
@@ -82,8 +83,13 @@ pub fn run_daemon(path: str) needs {
                 .Woke => app.resume()
             }
         }
-        while Shell.next() is .Some(finished) { app.finish(finished) }
+        // A plugin that never stops writing must not keep the bar from everything else.
+        for _ in 0..REPORTS_PER_TURN {
+            let .Some(report) = Shell.next() else { break }
+            app.finish(report)
+        }
         if Sensors.changed() { app.sense() }
+        publish_events(socket, mut app)
         match app.next_due_ns() {
             .Some(delay) => macos.loop.MainLoop.after(l, DUE, delay)
             .None => macos.loop.MainLoop.cancel(l, DUE)
@@ -132,6 +138,7 @@ priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
                 let response = if stopping { ipc.message.ControlResponse.success() } else { app.dispatch(request) }
                 ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply {
                     response
+                    keep_open: request.command == "subscribe"
                     after_flush: if stopping { .Stop } else { .None }
                 })
             }
@@ -144,6 +151,12 @@ priv fn drain_socket(socket: ipc.service.Socket, mut app: App) -> bool needs {
         }
     }
     ipc.service.ControlSocket.is_running(socket)
+}
+
+priv fn publish_events(socket: ipc.service.Socket, mut app: App) needs { ipc.service.ControlSocket } {
+    for event in app.take_events() {
+        ipc.service.ControlSocket.publish(socket, ipc.message.ControlResponse.with_value(event.to_json()))
+    }
 }
 
 /// Fires just after the next whole second, so clocks change on time.

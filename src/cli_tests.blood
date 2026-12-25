@@ -51,6 +51,20 @@ test "trigger sends an event and optional JSON" {
     }
 }
 
+test "set sends JSON, or a string when the value is not JSON" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        for (word, value) in [("Hello there", std.json.Value.Str { value: "Hello there" }), ("-5", std.json.Value.parse_bytes(std.bytes.of_str("-5"))?)] {
+            assert parse_arguments(["set", "a", "priority", word.clone(), "--socket", "/s"])? == .Send {
+                request: ipc.message.ControlRequest { command: "set", arguments: ["a", "priority"], value: .Some(value.clone()) }
+                socket: "/s"
+            }
+        }
+        assert (try parse_arguments(["set", "a", "enabled"])) is .Err(_)
+        assert (try parse_arguments(["set", "a", "enabled", "true", "false"])) is .Err(_)
+        assert (try parse_arguments(["subscribe", "extra"])) is .Err(_)
+    }
+}
+
 test "pomodoro takes one operation" {
     provide { std.sys.SystemEnv, std.sys.MemFs } {
         assert parse_arguments(["pomodoro", "skip", "--socket", "/s"])? == .Send {

@@ -37,7 +37,7 @@ priv fn is_list(name: str) -> bool { name == "workspaces" || name == "transfers"
 priv fn field_names(kind: ItemType) -> Vec<str> {
     match kind {
         .FrontApplication => ["value", "id", "symbol", "name"]
-        .Command => ["value", "id", "symbol", "status", "error"]
+        .Command | .Plugin => ["value", "id", "symbol", "status", "error"]
         .Battery => ["value", "id", "symbol", "percentage", "charging", "pluggedIn", "available", "status"]
         .Volume => ["value", "id", "symbol", "percentage", "muted", "available", "status"]
         .Network => ["value", "id", "symbol", "status", "connected"]
@@ -86,7 +86,7 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
 priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
     match name {
         "status" => match kind {
-            .Command => ["failure", "running", "success"]
+            .Command | .Plugin => ["failure", "running", "success"]
             .Battery => ["charging", "noBattery", "onBattery", "pluggedIn"]
             .Volume => ["available", "fixed", "muted", "unavailable"]
             .Network => ["cellular", "ethernet", "offline", "other", "wifi"]

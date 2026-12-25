@@ -1,0 +1,39 @@
+/// What runs a `plugin` item: when its program starts again, and what is sent to it.
+namespace sbar
+
+/// An active plugin item. Times are readings of `Clock.now`.
+@derive(Eq)
+pub struct PluginRun {
+    pub id: str
+    pub state: CommandState = CommandState {}
+    /// The job running it, or 0.
+    pub job: u32 = 0
+    pub started: u64 = 0
+    /// Whether it has written anything since it started.
+    pub answered: bool = false
+    /// How long to wait before starting it again.
+    pub delay_ns: u64 = SECOND_NS
+    pub due: Option<u64> = .None
+}
+
+priv const LONGEST_DELAY_NS: u64 = 30_000_000_000
+/// How long a plugin has to run before its next exit counts as its first.
+priv const SETTLED_NS: u64 = 30_000_000_000
+priv const MESSAGE_LIMIT: u64 = 65_536
+
+/// Plans the next start of a program that has just ended, waiting longer each time.
+pub fn PluginRun.schedule(mut run: PluginRun, now: u64) {
+    if run.answered && now - run.started >= SETTLED_NS { run.delay_ns = SECOND_NS }
+    run.due = .Some(now + run.delay_ns)
+    run.delay_ns = if run.delay_ns * 2 < LONGEST_DELAY_NS { run.delay_ns * 2 } else { LONGEST_DELAY_NS }
+}
+
+/// The line that tells a plugin of an event, unless it would be over 64 KB.
+pub fn plugin_message(event: str, value: Option<std.json.Value> = .None) -> Option<str> {
+    let out = std.json.object()
+    out.push("version", std.json.Value.from_u64(1))
+    out.push("event", .Str { value: event.clone() })
+    if value is .Some(found) { out.push("value", found) }
+    let line = std.json.encode(out.finish())
+    if line.len() > MESSAGE_LIMIT { .None } else { .Some("$line\n") }
+}

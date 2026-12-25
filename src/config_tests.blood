@@ -64,7 +64,7 @@ test "decode rejects sbar settings this version cannot honour, and ignores unkno
     provide { fake.Bar } {
         let suffix = "is not supported by sbar-blood yet."
         assert item_error("{\"id\":\"a\",\"type\":\"calendar\"}") == "items.left[0].type: The item type 'calendar' $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"plugin\":{}}") == "items.left[0].plugin: This setting $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mail\":{}}") == "items.left[0].mail: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
 }
@@ -98,9 +98,11 @@ test "decode reads command and refresh settings" {
             script: "x"
             timeout_ms: 500
             merge_stderr: false
-            on_error: .KeepLast
-            running: Appearance { symbol: .Some(Symbol { name: "r", font: "F", size: .Some(20.0) }) }
-            failure: Appearance { symbol: .Some(Symbol { name: "bolt" }), tint: .Some("#ff0000") }
+            output: OutputSettings {
+                on_error: .KeepLast
+                running: Appearance { symbol: .Some(Symbol { name: "r", font: "F", size: .Some(20.0) }) }
+                failure: Appearance { symbol: .Some(Symbol { name: "bolt" }), tint: .Some("#ff0000") }
+            }
         })
     }
 }

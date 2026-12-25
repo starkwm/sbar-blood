@@ -10,6 +10,7 @@ pub struct App {
     /// What each item shows, by position.
     looks: Vec<Look> = []
     commands: Vec<CommandRun> = []
+    plugins: Vec<PluginRun> = []
     snapshots: Vec<Snapshot> = []
     battery: Option<Battery> = .None
     volume: Option<Volume> = .None
@@ -52,6 +53,11 @@ pub struct App {
     /// The items whose popovers are open, outermost first, and the display they are on.
     open: Vec<u64> = []
     popup_display: u32 = 0
+    reported: Vec<Reported> = []
+    /// Events that subscribers have yet to hear of.
+    events: Vec<RuntimeEvent> = []
+    /// The latest events, the most recent last.
+    recent: Vec<RuntimeEvent> = []
     /// Counts configurations, since item positions mean nothing to another one.
     generation: u32 = 0
 }
@@ -104,15 +110,74 @@ pub fn App.reload(mut app: App) needs { Bar, Shell, Sensors, std.sys.Clock, std.
             // Other files changing beside the configuration also lead here, and must not close popovers.
             if app.generation > 0 && config.source == app.config.source { return }
             app.generation = (app.generation + 1) % 1_000_000
-            let previous = app.config.clone()
-            app.config = move config
             app.close_popups(0)
-            app.start_items(previous)
-            app.looks = app.current_looks()
-            app.render()
+            app.apply(config)
         }
         .Err(e) => { app.config_error = .Some(e.message.clone()) }
     }
+}
+
+priv fn App.apply(mut app: App, config: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
+    let previous = app.config.clone()
+    app.config = config.clone()
+    app.emit(RuntimeEvent { kind: .Configuration, name: "configuration" })
+    app.start_items(previous)
+    app.report_values()
+    app.looks = app.current_looks()
+    app.render()
+}
+
+/// Changes a property of an item until the configuration is next read. The items stay where they are, so
+/// popovers can stay open.
+pub fn App.set_item(mut app: App, id: str, property: str, value: std.json.Value) needs { Bar, Shell, Sensors, std.sys.Clock } fails { ConfigError } {
+    let source = set_property(app.config.source, id, property, value)?
+    if source == app.config.source { return }
+    let config = Configuration.from_value(source)?
+    for depth in 0..app.open.len() {
+        let index = app.open[depth]
+        if index < config.items.len() && !config.items[index].opens_popup() {
+            app.close_popups(depth)
+            break
+        }
+    }
+    app.apply(config)
+}
+
+priv fn App.emit(mut app: App, event: RuntimeEvent) {
+    app.events.push(event.clone())
+    app.recent.push(event.clone())
+    if app.recent.len() > RECENT_EVENTS { let _ = (try app.recent.remove(0)).ok() }
+}
+
+/// Takes the events that subscribers have yet to hear of, oldest first.
+pub fn App.take_events(mut app: App) -> Vec<RuntimeEvent> {
+    std.mem.take(mut app.events)
+}
+
+/// Emits an event for each provider of an active item whose value has changed.
+priv fn App.report_values(mut app: App) needs { Bar } {
+    let reported: Vec<Reported> = []
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index].clone()
+        let .Some(name) = event_name(item) else { continue }
+        if !app.config.is_active(index) { continue }
+        let known = false
+        for other in reported {
+            if other.kind == item.kind && other.name == name { known = true }
+        }
+        if known { continue }
+
+        let old: Option<str> = .None
+        for other in app.reported {
+            if other.kind == item.kind && other.name == name { old = .Some(other.text.clone()) }
+        }
+        let reading = app.live(item)
+        let new: Option<str> = if reading == .None { old.clone() } else { .Some(event_text(item, reading)) }
+        let .Some(text) = new else { continue }
+        reported.push(Reported { kind: item.kind, name: name.clone(), text: text.clone() })
+        if new != old { app.emit(RuntimeEvent { kind: .Provider, name: name.clone(), value: .Some(.Str { value: text.clone() }) }) }
+    }
+    app.reported = move reported
 }
 
 pub fn load_config(path: str, allow_missing: bool) -> Configuration needs { Bar, std.sys.Fs } fails { ConfigError } {
@@ -192,6 +257,7 @@ pub fn App.close_popups(mut app: App, depth: u64) needs { Bar } {
 
 /// Redraws if any item now looks different.
 pub fn App.update(mut app: App) needs { Bar, std.sys.Clock } {
+    app.report_values()
     let looks = app.current_looks()
     if looks == app.looks { return }
     app.looks = move looks
@@ -249,6 +315,12 @@ priv fn App.live(app: App, item: Item) -> Reading {
         .Popup => .Text(item.id.clone())
         .Command => {
             for run in app.commands {
+                if run.id == item.id { return .Command(run.state.clone()) }
+            }
+            .None
+        }
+        .Plugin => {
+            for run in app.plugins {
                 if run.id == item.id { return .Command(run.state.clone()) }
             }
             .None
@@ -361,6 +433,7 @@ priv fn App.check_spaces(mut app: App) needs { Bar, skylight.spaces.Spaces, std.
     if found == app.spaces { return }
     app.spaces = move found
     app.fill_snapshots()
+    app.report_values()
     app.looks = app.current_looks()
     // Even when no item changes, a display may have gained or lost a full-screen application.
     app.render()
@@ -612,12 +685,13 @@ priv fn App.switch_input_source(mut app: App, forward: bool) -> Option<str> need
     .None
 }
 
-/// Starts commands and takes snapshots. Those that `previous` set up the same way carry on.
+/// Starts commands and plugins, and takes snapshots. Those that `previous` set up the same way carry on.
 priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shell, Sensors, std.sys.Clock } {
     app.start_sensors()
     app.start_weather()
     app.start_pomodoro()
     app.start_keep_awake()
+    app.start_plugins(previous)
     let commands: Vec<CommandRun> = []
     let snapshots: Vec<Snapshot> = []
     let starting: Vec<u64> = []
@@ -660,6 +734,72 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shel
     app.commands = move commands
     app.snapshots = move snapshots
     for at in starting { app.start_command(at) }
+}
+
+/// Starts plugins, leaving those that `previous` ran the same way as they are.
+priv fn App.start_plugins(mut app: App, previous: Configuration) needs { Shell, std.sys.Clock } {
+    let runs: Vec<PluginRun> = []
+    for index in 0..app.config.items.len() {
+        let item = app.config.items[index]
+        let .Plugin(plugin) = item.settings else { continue }
+        if !app.config.is_active(index) { continue }
+        let unchanged = false
+        for old in previous.items {
+            if old.id == item.id && old.settings is .Plugin(before) { unchanged = plugin.runs_like(before) }
+        }
+        let next = PluginRun { id: item.id.clone(), due: .Some(0) }
+        for run in app.plugins {
+            if unchanged && run.id == item.id { next = run.clone() }
+        }
+        runs.push(next)
+    }
+    for run in app.plugins {
+        if run.job != 0 && !runs.contains(run) { Shell.cancel(run.job) }
+    }
+    app.plugins = move runs
+    for at in 0..app.plugins.len() {
+        if app.plugins[at].due == .Some(0) { app.start_plugin(at) }
+    }
+}
+
+priv fn App.start_plugin(mut app: App, at: u64) needs { Shell, std.sys.Clock } {
+    let .Some(plugin) = app.plugin_at(at) else { return }
+    let words: Vec<str> = [plugin.executable.clone()]
+    for argument in plugin.arguments { words.push(argument.clone()) }
+    let job = app.next_job()
+    app.plugins[at].due = .None
+    app.plugins[at].started = std.sys.Clock.now()
+    app.plugins[at].answered = false
+    app.plugins[at].state.status = .Running
+    app.plugins[at].state.error = ""
+    let error = Shell.start(job, words)
+    if error == 0 {
+        app.plugins[at].job = job
+        if plugin_message("start") is .Some(line) { Shell.write(job, line) }
+        return
+    }
+    app.plugins[at].state.status = .Failure
+    app.plugins[at].state.error = "Could not launch command ($error)."
+    if plugin.restart { app.plugins[at].schedule(std.sys.Clock.now()) }
+}
+
+priv fn App.plugin_at(app: App, at: u64) -> Option<Plugin> {
+    let .Some(item) = app.item_named(app.plugins[at].id) else { return .None }
+    if item.settings is .Plugin(plugin) { .Some(plugin.clone()) } else { .None }
+}
+
+/// Takes in what a plugin wrote or how it ended. One that writes what it should not is stopped.
+priv fn App.hear_plugin(mut app: App, at: u64, outcome: Outcome) needs { Shell, std.sys.Clock } {
+    app.plugins[at].state.hear(outcome)
+    if outcome is .Wrote { .. } {
+        if app.plugins[at].state.status == .Success {
+            app.plugins[at].answered = true
+            return
+        }
+        Shell.cancel(app.plugins[at].job)
+    }
+    app.plugins[at].job = 0
+    if app.plugin_at(at) is .Some(plugin) && plugin.restart { app.plugins[at].schedule(std.sys.Clock.now()) }
 }
 
 /// Whether an audio device item is for the input rather than the output.
@@ -736,22 +876,28 @@ priv fn App.start_command(mut app: App, at: u64) needs { Shell, std.sys.Clock } 
     }
 }
 
-/// Shows the result of a command or a weather request, and schedules its next run.
-pub fn App.finish(mut app: App, finished: Finished) needs { Bar, std.sys.Clock } {
+/// Shows the result of a command, a plugin or a weather request, and schedules its next run.
+pub fn App.finish(mut app: App, report: Report) needs { Bar, Shell, std.sys.Clock } {
+    for at in 0..app.plugins.len() {
+        if app.plugins[at].job != report.job { continue }
+        app.hear_plugin(at, report.outcome)
+        app.update()
+        return
+    }
     for at in 0..app.weather.len() {
-        if app.weather[at].job != finished.job { continue }
-        app.weather[at].finish(finished.outcome, std.sys.Clock.now())
+        if app.weather[at].job != report.job { continue }
+        app.weather[at].finish(report.outcome, std.sys.Clock.now())
         app.fill_snapshots()
         app.update()
         return
     }
     for at in 0..app.commands.len() {
-        if app.commands[at].job != finished.job { continue }
+        if app.commands[at].job != report.job { continue }
         app.commands[at].job = 0
         let id = app.commands[at].id.clone()
         let .Some(item) = app.item_named(id) else { return }
         let .Command(command) = item.settings else { return }
-        app.commands[at].state.finish(command, finished.outcome)
+        app.commands[at].state.finish(command, report.outcome)
         app.commands[at].due = next_refresh(item)
         app.update()
         return
@@ -763,6 +909,7 @@ pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
     let next = earliest(earliest(app.sample_due, app.spaces_due), earliest(app.pomodoro_due, app.keep_awake_due))
     for watch in app.weather { next = earliest(next, watch.due) }
     for run in app.commands { next = earliest(next, run.due) }
+    for run in app.plugins { next = earliest(next, run.due) }
     for snapshot in app.snapshots { next = earliest(next, snapshot.due) }
     let .Some(due) = next else { return .None }
     let now = std.sys.Clock.now()
@@ -788,6 +935,9 @@ pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Sp
     for at in 0..app.commands.len() {
         if app.commands[at].due is .Some(due) && due <= now { app.start_command(at) }
     }
+    for at in 0..app.plugins.len() {
+        if app.plugins[at].due is .Some(due) && due <= now { app.start_plugin(at) }
+    }
     for at in 0..app.snapshots.len() {
         if app.snapshots[at].due is .Some(due) && due <= now { app.recapture(at) }
     }
@@ -799,8 +949,8 @@ priv fn App.recapture(mut app: App, at: u64) needs { std.sys.Clock } {
     if app.item_named(id) is .Some(item) { app.snapshots[at] = app.capture(item) }
 }
 
-/// Refreshes the items with this id or `refresh.event`.
-pub fn App.trigger(mut app: App, event: str) needs { Bar, Shell, std.sys.Clock } {
+/// Refreshes the items with this id or `refresh.event`, and tells every plugin.
+pub fn App.trigger(mut app: App, event: str, value: Option<std.json.Value> = .None) needs { Bar, Shell, std.sys.Clock } {
     for at in 0..app.commands.len() {
         if !app.answers(app.commands[at].id.clone(), event) { continue }
         if app.commands[at].job != 0 { Shell.cancel(app.commands[at].job) }
@@ -810,6 +960,12 @@ pub fn App.trigger(mut app: App, event: str) needs { Bar, Shell, std.sys.Clock }
     for at in 0..app.snapshots.len() {
         if app.answers(app.snapshots[at].id.clone(), event) { app.recapture(at) }
     }
+    if plugin_message(event, value) is .Some(line) {
+        for run in app.plugins {
+            if run.job != 0 { Shell.write(run.job, line) }
+        }
+    }
+    app.emit(RuntimeEvent { kind: .Trigger, name: event.clone(), value: value.clone() })
     app.update()
 }
 
@@ -832,12 +988,16 @@ priv fn App.stop_items(mut app: App) needs { Shell } {
     for run in app.commands {
         if run.job != 0 { Shell.cancel(run.job) }
     }
+    for run in app.plugins {
+        if run.job != 0 { Shell.cancel(run.job) }
+    }
     for watch in mut app.weather {
         if watch.job != 0 { Shell.cancel(watch.job) }
         watch.job = 0
         watch.due = .None
     }
     app.commands.clear()
+    app.plugins.clear()
     app.snapshots.clear()
     app.cpu = CpuHistory {}
     app.throughput = Throughput {}
@@ -845,13 +1005,14 @@ priv fn App.stop_items(mut app: App) needs { Shell } {
     app.spaces_due = .None
 }
 
-/// Starts every command and snapshot afresh.
+/// Starts every command, plugin and snapshot afresh.
 pub fn App.resume(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock } {
     app.asleep = false
     app.check_pomodoro(true)
     app.stop_items()
     app.start_spaces()
     app.start_items(app.config.clone())
+    app.report_values()
     app.looks = app.current_looks()
     app.render()
 }
@@ -907,9 +1068,19 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
         }
         "trigger" => {
             if request.arguments.len() != 1 { return ipc.message.ControlResponse.failure("Expected event name.") }
-            app.trigger(request.arguments[0])
+            app.trigger(request.arguments[0], request.value)
             ipc.message.ControlResponse.success()
         }
+        "set" => {
+            let .Some(value) = request.value else { return ipc.message.ControlResponse.failure("Expected item ID, property and value.") }
+            if request.arguments.len() != 2 { return ipc.message.ControlResponse.failure("Expected item ID, property and value.") }
+            match (try app.set_item(request.arguments[0], request.arguments[1], value)) {
+                .Ok(_) => ipc.message.ControlResponse.success()
+                .Err(e) => ipc.message.ControlResponse.failure(e.message)
+            }
+        }
+        // The caller keeps the connection open and sends it what `take_events` returns.
+        "subscribe" => ipc.message.ControlResponse.with_value(.Str { value: "subscribed" })
         "pomodoro" => {
             if request.arguments.len() != 1 || !is_pomodoro_operation(request.arguments[0]) {
                 return ipc.message.ControlResponse.failure("Expected a pomodoro operation.")
@@ -949,6 +1120,8 @@ pub fn App.dispatch(mut app: App, request: ipc.message.ControlRequest) -> ipc.me
                 out.push("configurationError", optional(app.config_error))
                 out.push("actionError", optional(app.action_error))
                 out.push("pomodoroSoundError", optional(app.sound_error))
+                let events: Vec<std.json.Value> = [event.to_json() for event in app.recent]
+                out.push("events", .List { items: events.items })
                 return ipc.message.ControlResponse.with_value(out.finish())
             }
             if request.arguments == ["displays"] {

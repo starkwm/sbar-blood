@@ -7,7 +7,9 @@ pub const USAGE: str = """
 Usage: sbar [start] [--config PATH]
        sbar validate [--config PATH]
        sbar query [--diagnostics | --displays] [--socket PATH]
+       sbar set ITEM PROPERTY VALUE [--socket PATH]
        sbar trigger EVENT [JSON] [--socket PATH]
+       sbar subscribe [--socket PATH]
        sbar pomodoro (status | start | pause | resume | toggle | reset | skip) [--socket PATH]
        sbar keep-awake (status | start | stop | toggle) [--duration DURATION] [--socket PATH]
        sbar microphone (status | mute | unmute | toggle) [--socket PATH]
@@ -36,7 +38,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "trigger", "pomodoro", "keep-awake", "microphone", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "set", "trigger", "subscribe", "pomodoro", "keep-awake", "microphone", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
 
@@ -59,6 +61,12 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         }
 
         if command == "trigger" && !word.starts_with("-") && operands.len() < 2 {
+            operands.push(word)
+            continue
+        }
+
+        // The value can be a negative number.
+        if command == "set" && operands.len() < 3 && !word.starts_with(if operands.len() == 2 { "--" } else { "-" }) {
             operands.push(word)
             continue
         }
@@ -96,12 +104,18 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
     }
 
     if command == "trigger" && operands.is_empty() { fail UsageError { message: "Missing the event to trigger." } }
+    if command == "set" && operands.len() < 3 { fail UsageError { message: "Missing the item, property or value to set." } }
     if takes_operation && operands.is_empty() { fail UsageError { message: "Missing the $command operation." } }
     if duration.is_some() && operands[0] != "start" && operands[0] != "toggle" {
         fail UsageError { message: "--duration applies only to start and toggle." }
     }
     let payload: Option<std.json.Value> = .None
-    if operands.len() == 2 {
+    if command == "set" {
+        // Anything that is not JSON is a string, so that most need no quotes.
+        let text = operands[2].clone()
+        payload = .Some((try std.json.Value.parse_bytes(std.bytes.of_str(text))).ok() ?? .Str { value: text })
+        operands.truncate(2)
+    } else if operands.len() == 2 {
         payload = .Some(try { std.json.Value.parse_bytes(std.bytes.of_str(operands[1]))? } catch {
             _ => fail UsageError { message: "The value for '${operands[0]}' is not valid JSON." }
         })
@@ -115,7 +129,7 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         _ => .Send {
             request: ipc.message.ControlRequest {
                 command: if command == "keep-awake" { "keepAwake" } else { command.clone() }
-                arguments: if operands.is_empty() { [] } else { [operands[0].clone()] }
+                arguments: if command == "trigger" { [operands[0].clone()] } else { operands }
                 value: payload
             }
             socket: socket ?? "${default_directory()}/control.sock"

@@ -1,0 +1,52 @@
+/// Changes a property of an item in a configuration's JSON, for `sbar set`.
+namespace sbar
+
+/// Returns `source` with the item's property set to `value`, or left out when that is null.
+pub fn set_property(source: std.json.Value, id: str, property: str, value: std.json.Value) -> std.json.Value fails { ConfigError } {
+    // `label` only leads to the error that explains its removal.
+    let allowed: Vec<str> = ["label", "symbol", "enabled", "priority", "format", "dateStyle", "timeStyle", "timeZone", "style", "popup"]
+    if !allowed.contains(property) { fail ConfigError { message: "Property cannot be changed at runtime." } }
+    if child(source, "items") is .Some(sections) {
+        for section in ["left", "center", "right"] {
+            if set_in_list(sections, section, id, property, value) is .Some(changed) { return replace(source, "items", changed) }
+        }
+    }
+    fail ConfigError { message: "Unknown item ID: $id" }
+}
+
+/// Changes the item with this ID somewhere in the list at `key`. Returns the new `owner`, or `.None` when the
+/// item is not there.
+priv fn set_in_list(owner: std.json.Value, key: str, id: str, property: str, value: std.json.Value) -> Option<std.json.Value> {
+    let .Some(list) = child(owner, key) else { return .None }
+    let .List { items } = list else { return .None }
+    for i in 0..items.len() {
+        let changed: Option<std.json.Value> = if child(items[i], "id") == .Some(.Str { value: id.clone() }) {
+            .Some(replace(items[i], property, value))
+        } else {
+            set_in_list(items[i], "children", id, property, value)
+        }
+        let .Some(item) = changed else { continue }
+        let kept: Vec<std.json.Value> = []
+        for j in 0..items.len() { kept.push(if j == i { item.clone() } else { items[j].clone() }) }
+        return .Some(replace(owner, key, .List { items: kept.items }))
+    }
+    .None
+}
+
+/// Returns `object` with `key` set to `value`, or left out when that is null.
+priv fn replace(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let written = value.is_null()
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key {
+                out.push(keys[i], values[i])
+            } else if !written {
+                out.push(key, value)
+                written = true
+            }
+        }
+    }
+    if !written { out.push(key, value) }
+    out.finish()
+}

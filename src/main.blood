@@ -41,17 +41,21 @@ priv fn absolute(path: str) -> str needs { std.sys.Env } {
     std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "", path))
 }
 
-/// Prints the response line. Returns whether the bar accepted the request.
+/// Prints the response line, and after `subscribe` a line for each event until the bar stops. Returns
+/// whether the bar accepted the request.
 priv fn send(request: ipc.message.ControlRequest, socket: str) -> bool needs {
     std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
 } fails { DaemonError } {
+    let streaming = request.command == "subscribe"
     try {
-        let client = ipc.client.Client.connect_with(ipc.client.Options { path: socket.clone(), service_name: "sbar" })?
+        let client = ipc.client.Client.connect_with(ipc.client.Options { path: socket.clone(), service_name: "sbar", streaming })?
         defer ipc.client.Client.close(move client)
         client.send_request(request)?
-        let response = client.receive_response()?
-        let _ = print(std.json.encode(response))
-        response.ok
+        loop {
+            let response = client.receive_response()?
+            let printed = print(std.json.encode(response)) == 0
+            if !streaming || !response.ok || !printed { return response.ok }
+        }
     } catch { e => fail DaemonError { message: e.message() } }
 }
 

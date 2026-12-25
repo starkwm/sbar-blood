@@ -18,7 +18,7 @@ pub fn Position.is_side(position: Position) -> bool { position == .Left || posit
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal, Plugin }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -59,18 +59,34 @@ pub enum OnError { Show, KeepLast, Hide }
 @derive(Eq, Show)
 pub struct Appearance { pub symbol: Option<Symbol> = .None, pub tint: Option<str> = .None }
 
+/// How the output of a command or a plugin looks.
 @derive(Eq, Show)
-pub struct ShellCommand {
-    pub script: str
-    pub timeout_ms: u64 = 5_000
-    pub merge_stderr: bool = true
-    pub json: bool = false
+pub struct OutputSettings {
     pub max_length: u64 = 256
     pub on_error: OnError = .Show
     pub running: Appearance = Appearance {}
     pub success: Appearance = Appearance {}
     pub failure: Appearance = Appearance {}
     pub show_symbol: bool = true
+}
+
+@derive(Eq, Show)
+pub struct ShellCommand {
+    pub script: str
+    pub timeout_ms: u64 = 5_000
+    pub merge_stderr: bool = true
+    pub json: bool = false
+    pub output: OutputSettings = OutputSettings {}
+}
+
+/// A program that keeps running, writing what to show as it changes.
+@derive(Eq, Show)
+pub struct Plugin {
+    pub executable: str
+    pub arguments: Vec<str> = []
+    /// Whether to start it again after it exits.
+    pub restart: bool = true
+    pub output: OutputSettings = OutputSettings {}
 }
 
 @derive(Eq, Show)
@@ -323,6 +339,7 @@ pub struct SpacesSettings {
 pub enum Settings {
     None
     Command(ShellCommand)
+    Plugin(Plugin)
     Battery(BatterySettings)
     Volume(VolumeSettings)
     Network(NetworkSettings)
@@ -514,6 +531,11 @@ pub fn ShellCommand.runs_like(a: ShellCommand, b: ShellCommand) -> bool {
     a.script == b.script && a.timeout_ms == b.timeout_ms && a.merge_stderr == b.merge_stderr && a.json == b.json
 }
 
+/// Whether both run the same way, whatever they look like.
+pub fn Plugin.runs_like(a: Plugin, b: Plugin) -> bool {
+    a.executable == b.executable && a.arguments == b.arguments && a.restart == b.restart
+}
+
 fn invalid(path: str, reason: str) -> ConfigError { ConfigError { message: "$path: $reason" } }
 
 pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { ConfigError } {
@@ -526,6 +548,10 @@ pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { C
     let root = try { std.json.Value.parse_bytes(normalized)? } catch {
         bad => fail ConfigError { message: "$: Invalid JSON: $bad" }
     }
+    Configuration.from_value(root)?
+}
+
+pub fn Configuration.from_value(root: std.json.Value) -> Configuration needs { Bar } fails { ConfigError } {
     require_object(root, "$")?
 
     let .Some(version) = number(root, "", "schemaVersion")? else {
@@ -540,7 +566,7 @@ pub fn Configuration.decode(data: [u8]) -> Configuration needs { Bar } fails { C
     decode_items(sections, "left", "items.left", .Left, .None, 0, mut items)?
     decode_items(sections, "center", "items.center", .Center, .None, 0, mut items)?
     decode_items(sections, "right", "items.right", .Right, .None, 0, mut items)?
-    let config = Configuration { bar, theme, items, source: root }
+    let config = Configuration { bar, theme, items, source: root.clone() }
     config.pomodoro = config.pomodoro_rules()?
     config.keep_awake = config.keep_awake_rules()?
     config
@@ -786,10 +812,11 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "inputSource" => ItemType.InputSource
         "vpn" => ItemType.Vpn
         "thermal" => ItemType.Thermal
+        "plugin" => ItemType.Plugin
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "plugin", "yabai", "aerospace", "reminders", "calendar", "mail", "agentActivity",
+        "yabai", "aerospace", "reminders", "calendar", "mail", "agentActivity",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -805,7 +832,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     for key in [
         "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
         "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake", "privacy", "inputSource",
-        "vpn", "thermal", "frontApplication",
+        "vpn", "thermal", "frontApplication", "plugin",
     ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
@@ -899,13 +926,40 @@ priv fn decode_command(value: std.json.Value, path: str) -> ShellCommand fails {
     let json = choice(value, path, "format", ["text", "json"])? == .Some("json")
     if json && output == .Some("combined") { fail invalid("$path.output", "JSON output requires stdout.") }
 
-    let looks = decode_looks(value, path)?
     ShellCommand {
         script
         timeout_ms: ((within(value, path, "timeout", 0.1, 60.0)? ?? 5.0) * 1000.0).to_u64()
         merge_stderr: !json && output != .Some("stdout")
         json
-        max_length: (whole(value, path, "maxLength", 1, 4096)? ?? 256).to_u64()
+        output: decode_output(value, path, 256)?
+    }
+}
+
+priv fn decode_plugin(value: std.json.Value, path: str) -> Plugin fails { ConfigError } {
+    let .Some(executable) = string(value, path, "executable")? else {
+        fail invalid("$path.executable", "Required value is missing.")
+    }
+    if executable.trim().is_empty() { fail invalid("$path.executable", "Must not be blank.") }
+    let arguments: Vec<str> = []
+    if child(value, "arguments") is .Some(list) {
+        let .List { items } = list else { fail invalid("$path.arguments", "Expected an array.") }
+        for i in 0..items.len() {
+            let .Some(argument) = items[i].as_str() else { fail invalid("$path.arguments[$i]", "Expected a string.") }
+            arguments.push(argument)
+        }
+    }
+    Plugin {
+        executable
+        arguments
+        restart: boolean(value, path, "restart")? ?? true
+        output: decode_output(value, path, 4096)?
+    }
+}
+
+priv fn decode_output(value: std.json.Value, path: str, max_length: i64) -> OutputSettings fails { ConfigError } {
+    let looks = decode_looks(value, path)?
+    OutputSettings {
+        max_length: (whole(value, path, "maxLength", 1, 4096)? ?? max_length).to_u64()
         on_error: match choice(value, path, "onError", ["show", "keepLast", "hide"])? ?? "show" {
             "keepLast" => .KeepLast
             "hide" => .Hide
@@ -983,6 +1037,7 @@ priv fn Looks.check_tints(looks: Looks, states: Vec<str>, reason: str) fails { C
 priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) -> Settings needs { Bar } fails { ConfigError } {
     let (key, removed): (str, Vec<str>) = match kind {
         .Command => ("command", ["showValue"])
+        .Plugin => ("plugin", ["showValue"])
         .Battery => ("battery", ["showPercentage"])
         .Volume => ("volume", ["showPercentage"])
         .Network => ("network", ["showLabel", "labels"])
@@ -1011,6 +1066,7 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
     if found.is_none() {
         match kind {
             .Command => fail invalid(path, "Command settings are required.")
+            .Plugin => fail invalid(path, "Plugin settings are required.")
             .Countdown => fail invalid(path, "A countdown target is required.")
             .Weather => fail invalid(path, "Weather coordinates are required.")
             _ => {}
@@ -1043,6 +1099,7 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .InputSource => .InputSource(decode_input_source(value, path)?)
         .Vpn => .Vpn(decode_vpn(value, path)?)
         .Thermal => .Thermal(decode_thermal(value, path)?)
+        .Plugin => .Plugin(decode_plugin(value, path)?)
         .FrontApplication => .FrontApplication { show_icon: boolean(value, path, "showIcon")? ?? false }
         _ => .Command(decode_command(value, path)?)
     }

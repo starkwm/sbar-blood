@@ -13,3 +13,25 @@ test "the daemon follows the front application, then cleans up on stop" {
         assert configuration.fake.Control.watched_paths().is_empty()
     }
 }
+
+test "subscribers hear of events after the reply to them" {
+    provide {
+        fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, macos.fake.Mac, configuration.fake.Watcher, ipc.fake.Bus, std.sys.Signals.Test, std.sys.MemFs,
+        std.sys.SystemEnv, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed,
+    } {
+        let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: "/s" })?
+        defer ipc.service.ControlSocket.close(move socket)
+        let app = App.new("/etc/sbar/config.json", FrontApplication {})?
+        let client = ipc.fake.Control.send(ipc.message.ControlRequest { command: "subscribe" })
+        assert drain_socket(socket, mut app)?
+        assert ipc.fake.Control.is_subscribed(client)
+        let _ = app.take_events()
+        app.trigger("go", .Some(.Bool { value: true }))
+        publish_events(socket, mut app)
+        let replies = ipc.fake.Control.receive_all(client)
+        assert [std.json.encode(reply) for reply in replies] == [
+            "{\"ok\":true,\"value\":\"subscribed\"}"
+            "{\"ok\":true,\"value\":{\"kind\":\"trigger\",\"name\":\"go\",\"value\":true}}"
+        ]
+    }
+}

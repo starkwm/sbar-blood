@@ -27,7 +27,7 @@ pub struct FrontApplication { pub name: str = "", pub pid: i32 = 0 }
 @derive(Copy, Eq, Show)
 pub enum CommandStatus { Running, Success, Failure }
 
-/// The output of a command that succeeded.
+/// The output of a command that succeeded, or a message from a plugin.
 @derive(Eq, Show)
 pub struct CommandValue {
     pub text: str
@@ -52,6 +52,7 @@ pub enum Reading {
     Application(FrontApplication)
     /// Milliseconds since 1970.
     Time(i64)
+    /// Also what a plugin item knows.
     Command(CommandState)
     Battery(Battery)
     Volume(Volume)
@@ -95,14 +96,12 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
         .None | .FrontApplication { .. } => false
-        .Command(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) => true
+        .Command(_) | .Plugin(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) => true
         _ => reading != .None
     }
     let look = match item.settings {
-        .Command(command) => {
-            let state = if reading is .Command(found) { found.clone() } else { CommandState {} }
-            present_command(item, command, state, mut fields)
-        }
+        .Command(command) => present_output(item, command.output, reading, mut fields)
+        .Plugin(plugin) => present_output(item, plugin.output, reading, mut fields)
         .Cpu(settings) => present_cpu(item, settings, if reading is .Cpu(found) { found.clone() } else { [] }, mut fields)
         .Memory(settings) => present_memory(item, settings, if reading is .Memory(found) { found } else { .None }, mut fields)
         .Disk(settings) => present_disk(item, settings, if reading is .Disk(found) { found } else { .None }, mut fields)
@@ -212,13 +211,14 @@ pub fn Look.on_display(look: Look, item: Item, uuid: str) -> Look {
 
 priv fn present_missing(item: Item) -> Look { Look { text: "—", label: "—", symbol: item.symbol.clone() } }
 
-priv fn present_command(item: Item, command: ShellCommand, state: CommandState, mut fields: Vec<Field>) -> Look {
+priv fn present_output(item: Item, settings: OutputSettings, reading: Reading, mut fields: Vec<Field>) -> Look {
+    let state = if reading is .Command(found) { found.clone() } else { CommandState {} }
     let failed = state.status == .Failure
-    let shown = if failed && command.on_error != .KeepLast { Option<CommandValue>.None } else { state.last_success.clone() }
+    let shown = if failed && settings.on_error != .KeepLast { Option<CommandValue>.None } else { state.last_success.clone() }
     let appearance = match state.status {
-        .Running => command.running.clone()
-        .Success => command.success.clone()
-        .Failure => command.failure.clone()
+        .Running => settings.running.clone()
+        .Success => settings.success.clone()
+        .Failure => settings.failure.clone()
     }
     fields.push(Field {
         name: "status"
@@ -239,9 +239,9 @@ priv fn present_command(item: Item, command: ShellCommand, state: CommandState, 
         look.text = if failed { state.error.clone() } else { "…" }
     }
     if item.symbol.is_some() { look.symbol = item.symbol.clone() }
-    if !command.show_symbol { look.symbol = .None }
-    if failed && command.on_error == .Hide { look.hidden = true }
-    look.text = shorten(look.text, command.max_length)
+    if !settings.show_symbol { look.symbol = .None }
+    if failed && settings.on_error == .Hide { look.hidden = true }
+    look.text = shorten(look.text, settings.max_length)
     look.label = look.text.clone()
     look
 }
@@ -258,6 +258,8 @@ fn shorten(text: str, limit: u64) -> str {
 /// Records how a run ended.
 pub fn CommandState.finish(mut state: CommandState, command: ShellCommand, outcome: Outcome) {
     let error = match outcome {
+        // Only plugins report these.
+        .Wrote { .. } | .Unfinished => return
         .TimedOut => "Command timed out."
         .TooLong => "Command exceeded 64 KB of output."
         .Exited { code, output } => {
@@ -277,6 +279,37 @@ pub fn CommandState.finish(mut state: CommandState, command: ShellCommand, outco
     }
     state.status = if error.is_empty() { .Success } else { .Failure }
     state.error = error
+}
+
+/// Takes in what a plugin did. Of several lines, only the last is shown.
+pub fn CommandState.hear(mut state: CommandState, outcome: Outcome) {
+    let error = match outcome {
+        .Wrote { lines } => {
+            let (value, error): (Option<CommandValue>, str) = match (try decode_lines(lines)) {
+                .Ok(last) => (.Some(last.clone()), "")
+                .Err(_) => (.None, "Plugin emitted an invalid JSON message.")
+            }
+            if value.is_some() { state.last_success = value.clone() }
+            error
+        }
+        .TooLong => "Plugin output line exceeded 64 KB."
+        .Unfinished => "Plugin output ended without a newline."
+        // One that ends well leaves its last message in place.
+        .Exited { code, .. } => if code == 0 { return } else { "Process exited with status $code." }
+        // Plugins have no time limit.
+        .TimedOut => return
+    }
+    state.status = if error.is_empty() { .Success } else { .Failure }
+    state.error = error
+}
+
+/// Decodes the last of these lines, all of which must be valid.
+priv fn decode_lines(lines: str) -> CommandValue fails { ConfigError } {
+    let last: Option<CommandValue> = .None
+    let whole = lines[0..lines.len() - 1].clone()
+    for line in std.text.split(whole, "\n") { last = .Some(decode_value(line, true)?) }
+    let .Some(value) = last else { fail ConfigError { message: "Expected a line." } }
+    value.clone()
 }
 
 priv fn decode_value(output: str, json: bool) -> CommandValue fails { ConfigError } {

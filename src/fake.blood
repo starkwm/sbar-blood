@@ -121,14 +121,17 @@ pub layer Bar: sbar.Bar, Control {
 pub service ShellControl {
     /// The jobs now running, oldest first.
     fn running() -> Vec<Run>
-    /// Ends the oldest job running `script`.
+    /// Reports `outcome` for the oldest job running `script`, which ends unless it only wrote. A plugin's
+    /// script is its executable and arguments, with spaces between.
     fn finish(script: str, outcome: sbar.Outcome)
+    /// Everything sent to plugins, oldest first.
+    fn written() -> Vec<str>
 }
 
 @derive(Eq, Show)
 pub struct Run { pub job: u32, pub script: str, pub merge_stderr: bool, pub timeout_ms: u64 }
 
-priv struct ShellState { running: Vec<Run> = [], finished: Vec<sbar.Finished> = [] }
+priv struct ShellState { running: Vec<Run> = [], reports: Vec<sbar.Report> = [], written: Vec<str> = [] }
 
 pub layer Shell: sbar.Shell, ShellControl {
     let state: std.sync.Shared<std.sync.Mutex<ShellState>> = std.sync.Shared.new_mutex<ShellState>(ShellState {})
@@ -139,21 +142,29 @@ pub layer Shell: sbar.Shell, ShellControl {
         state.with_mutex { mut s => s.running.push(Run { job, script: script.clone(), merge_stderr, timeout_ms }) }
         0
     }
+    fn start(job: u32, words: Vec<str>) -> i32 {
+        if words == ["unlaunchable"] { return 7 }
+        state.with_mutex { mut s => s.running.push(Run { job, script: std.text.join(words, " "), merge_stderr: false, timeout_ms: 0 }) }
+        0
+    }
+    fn write(_job: u32, text: str) { state.with_mutex { mut s => s.written.push(text.clone()) } }
     fn cancel(job: u32) { state.with_mutex { mut s => s.running.retain { run => run.job != job } } }
-    fn next() -> Option<sbar.Finished> {
+    fn next() -> Option<sbar.Report> {
         state.with_mutex { mut s =>
-            if s.finished.is_empty() { return .None }
-            (try s.finished.remove(0)).ok()
+            if s.reports.is_empty() { return .None }
+            (try s.reports.remove(0)).ok()
         }
     }
     fn close() { state.with_mutex { mut s => s.running.clear() } }
 
     fn running() -> Vec<Run> { state.with_mutex { mut s => s.running.clone() } }
+    fn written() -> Vec<str> { state.with_mutex { mut s => s.written.clone() } }
     fn finish(script: str, outcome: sbar.Outcome) {
         state.with_mutex { mut s =>
             for run in s.running.clone() {
                 if run.script != script { continue }
-                s.finished.push(sbar.Finished { job: run.job, outcome: outcome.clone() })
+                s.reports.push(sbar.Report { job: run.job, outcome: outcome.clone() })
+                if outcome is .Wrote { .. } { return }
                 s.running.retain { other => other.job != run.job }
                 return
             }
