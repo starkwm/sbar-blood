@@ -262,7 +262,8 @@ priv fn add_sessions(rows: Vec<AgentRow>, first: u64, mut width: f64, mut nodes:
             last = .Some(at)
         }
         let room = width - button.width - SESSION_SPACING
-        nodes.push(plain_node(index, content.text, Frame { x: 0.0, y, width: size.width.min(room), height: size.height }, content))
+        let frame = Frame { x: 0.0, y, width: size.width.min(room), height: size.height }
+        nodes.push(Node { selectable: true, ..plain_node(index, content.text, frame, content) })
         y += size.height + LINE_SPACING
     }
     y - LINE_SPACING

@@ -157,6 +157,7 @@ test "the popover lists sessions as they change, each with a button that dismiss
         app.click(1, 0, 0, app.generation)
         let rows: Vec<str> = [node.label.clone() for node in fake.Control.popups()[0].items]
         assert rows == ["Dismiss T3 · s", "T3 · s", "Fix", "working · 0s elapsed", "/p", "Last reported 0 sec ago"]
+        assert [node.selectable for node in fake.Control.popups()[0].items] == [false, true, true, true, true, true]
         let button = fake.Control.popups()[0].items[0].index
 
         // Another session that comes first does not move the button's meaning.

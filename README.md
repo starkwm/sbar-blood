@@ -77,7 +77,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - A `cpu`, `throughput`, `calendar`, `reminders` or `mail` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
 - A `calendar` item changes as soon as an event starts or ends, instead of within a minute.
 - `agents report` and `agents dismiss` answer without the list of sessions, which `agents list` gives. At most 1024 sessions are kept, instead of 4096.
-- The text of an agent activity popover cannot be selected, and an item's `popup` text comes before the sessions.
+- An item's `popup` text comes before the sessions in an agent activity popover.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
 - While a right-click menu is open, a changed configuration file or front application waits until it closes. The rest of the bar keeps updating.
 - A `spacer` inside a `group` keeps its minimum width.

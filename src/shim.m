@@ -16,7 +16,7 @@ typedef struct { uint32_t kind, display, depth, index, generation, entry; } Pack
 static int ends[2] = {-1, -1};
 static NSMutableDictionary<NSNumber *, NSPanel *> *panels;
 static CFRunLoopObserverRef observer;
-static id screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor, mouseMonitor;
+static id menuBeganToken, menuEndedToken, screenToken, sleepToken, wakeToken, spaceToken, outsideMonitor, mouseMonitor;
 /// The open popovers; the one at position 0 has depth 1.
 static NSMutableArray<NSPopover *> *popovers;
 
@@ -27,8 +27,44 @@ static struct {
     int32_t signals;
 } menus = {.signals = -1};
 
+static NSTimer *menuTimer;
+/// The window of the item whose menu is opening.
+static NSWindow *menuWindow;
+
 static void post(Packet packet) {
     while (write(ends[1], &packet, sizeof packet) < 0 && errno == EINTR) {}
+}
+
+static BOOL isReadable(int fd) {
+    struct pollfd waiting = {.fd = fd, .events = POLLIN};
+    return fd >= 0 && poll(&waiting, 1, 0) > 0;
+}
+
+/// Starts taking the main loop's turns. A menu, whether an item's or that of selected text, has a loop of its
+/// own that keeps the main one from running.
+static void menuBegan(NSMenu *menu) {
+    NSWindow *window = menuWindow ?: NSApp.currentEvent.window;
+    // A turn may close the popover that the menu is in, whose views the menu still needs.
+    NSArray *kept = popovers.copy;
+    __block time_t second = time(NULL);
+    [menuTimer invalidate];
+    menuTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        time_t now = time(NULL);
+        BOOL stays = !menus.turn || menus.turn(menus.app, menus.socket, now != second);
+        second = now;
+        BOOL closed = window && !window.visible;
+        if (!stays || closed || isReadable(menus.signals)) [menu cancelTracking];
+        (void)kept;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:menuTimer forMode:NSEventTrackingRunLoopMode];
+}
+
+static void menuEnded(void) {
+    NSTimer *timer = menuTimer;
+    [timer invalidate];
+    menuTimer = nil;
+    menuWindow = nil;
+    post((Packet){.kind = EVENT_MENU_CLOSED});
 }
 
 static NSDictionary *parse(const uint8_t *bytes, size_t length) {
@@ -252,6 +288,15 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
 @end
 
+/// Text that can be selected.
+@interface SbarText : NSTextField
+@end
+
+@implementation SbarText
+// Dragging selects at once, even though another application is active.
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+@end
+
 @class SbarView;
 
 @interface SbarElement : NSAccessibilityElement
@@ -263,6 +308,8 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
 /// A panel, or the popup this view lists the items of.
 @property(nonatomic) NSDictionary *panel;
 @property NSVisualEffectView *blur;
+/// The fields of selectable items. Those no longer in use are hidden, since a menu may still need them.
+@property NSMutableDictionary<NSString *, SbarText *> *texts;
 /// The `index` of an item, or -1.
 @property NSInteger hovered, pressed;
 - (void)click:(NSInteger)index;
@@ -300,12 +347,43 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
+/// Shows the item's text in a field, leaving one that already shows it alone to keep what is selected.
+- (SbarText *)showText:(NSDictionary *)item key:(NSString *)key {
+    if (!self.texts) self.texts = [NSMutableDictionary dictionary];
+    SbarText *field = self.texts[key];
+    if (!field) {
+        field = [SbarText labelWithString:@""];
+        field.selectable = YES;
+        // Otherwise selecting text drops its font.
+        field.allowsEditingTextAttributes = YES;
+        self.texts[key] = field;
+        [self addSubview:field];
+    }
+    NSAttributedString *text = label(item[@"content"], color(item[@"tint"], NSColor.labelColor), NO);
+    if (![field.attributedStringValue.string isEqual:text.string]) field.attributedStringValue = text;
+    // A field insets its text by 2 on both sides.
+    NSRect frame = NSInsetRect(rectOf(item[@"frame"]), -2, 0);
+    if (!NSEqualRects(field.frame, frame)) field.frame = frame;
+    field.hidden = NO;
+    return field;
+}
+
 - (void)setPanel:(NSDictionary *)panel {
     _panel = panel;
+    NSMutableDictionary<NSNumber *, NSNumber *> *lines = [NSMutableDictionary dictionary];
+    NSMutableSet *unused = [NSMutableSet setWithArray:self.texts.allKeys ?: @[]];
     [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
     NSMutableArray *elements = [NSMutableArray array];
     for (NSDictionary *item in panel[@"items"]) {
         if ([item[@"divider"] boolValue] || [item[@"group"] boolValue]) continue;
+        if ([item[@"selectable"] boolValue]) {
+            NSNumber *index = item[@"index"], *line = @(lines[index].intValue + 1);
+            lines[index] = line;
+            NSString *key = [NSString stringWithFormat:@"%@/%@", index, line];
+            [unused removeObject:key];
+            [elements addObject:[self showText:item key:key]];
+            continue;
+        }
         SbarElement *element = [SbarElement new];
         element.view = self;
         element.item = item;
@@ -317,6 +395,10 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
         frame.origin.y = self.bounds.size.height - NSMaxY(frame);
         element.accessibilityFrameInParentSpace = frame;
         [elements addObject:element];
+    }
+    for (NSString *key in unused) {
+        if (self.texts[key].currentEditor) [self.window makeFirstResponder:nil];
+        self.texts[key].hidden = YES;
     }
     self.accessibilityChildren = elements;
     self.needsDisplay = YES;
@@ -392,13 +474,7 @@ static NSBezierPath *rounded(NSRect rect, double radius) {
     else [self miss];
 }
 
-static BOOL isReadable(int fd) {
-    struct pollfd waiting = {.fd = fd, .events = POLLIN};
-    return fd >= 0 && poll(&waiting, 1, 0) > 0;
-}
-
-/// Returns once the menu closes. The menu's own loop keeps the main one from running meanwhile, so a timer
-/// takes the main loop's turns.
+/// Returns once the menu closes.
 - (void)showMenu:(NSDictionary *)item at:(NSPoint)point {
     NSMenu *menu = [NSMenu new];
     menu.autoenablesItems = NO;
@@ -409,22 +485,10 @@ static BOOL isReadable(int fd) {
         line.enabled = [entry[@"enabled"] boolValue];
         line.representedObject = @[ item[@"index"], self.panel[@"generation"] ];
     }
-    // A turn may close the popover that this is in.
-    __attribute__((objc_precise_lifetime, unused)) SbarView *kept = self;
-    NSWindow *window = self.window;
-    __block time_t second = time(NULL);
-    NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *each) {
-        time_t now = time(NULL);
-        BOOL stays = !menus.turn || menus.turn(menus.app, menus.socket, now != second);
-        second = now;
-        if (!stays || !window.visible || isReadable(menus.signals)) [menu cancelTracking];
-    }];
+    menuWindow = self.window;
     post((Packet){.kind = EVENT_MENU_OPEN, .index = [item[@"index"] unsignedIntValue],
                   .generation = [self.panel[@"generation"] unsignedIntValue]});
-    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSEventTrackingRunLoopMode];
     [menu popUpMenuPositioningItem:nil atLocation:point inView:self];
-    [timer invalidate];
-    post((Packet){.kind = EVENT_MENU_CLOSED});
     // The menu took any mouse movement.
     [self updateHover:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]];
 }
@@ -480,6 +544,7 @@ static BOOL isReadable(int fd) {
 }
 
 - (void)drawItem:(NSDictionary *)item hovering:(BOOL)hovering {
+    if ([item[@"selectable"] boolValue]) return;
     NSRect frame = rectOf(item[@"frame"]);
     NSColor *tint = color(item[@"tint"], NSColor.labelColor);
     if ([item[@"divider"] boolValue]) {
@@ -732,6 +797,12 @@ int32_t sbar_start(void) {
         screenToken = [NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SCREENS}); }];
+        menuBeganToken = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { menuBegan(note.object); }];
+        menuEndedToken = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSMenuDidEndTrackingNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { menuEnded(); }];
         NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
         sleepToken = [workspace addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil
                                         usingBlock:^(NSNotification *note) { post((Packet){.kind = EVENT_SLEEP}); }];
@@ -754,12 +825,14 @@ void sbar_stop(void) {
     @autoreleasepool {
         if (ends[0] < 0) return;
         [NSNotificationCenter.defaultCenter removeObserver:screenToken];
+        [NSNotificationCenter.defaultCenter removeObserver:menuBeganToken];
+        [NSNotificationCenter.defaultCenter removeObserver:menuEndedToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:sleepToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:wakeToken];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:spaceToken];
         if (mouseMonitor) [NSEvent removeMonitor:mouseMonitor];
         mouseMonitor = nil;
-        screenToken = sleepToken = wakeToken = spaceToken = nil;
+        menuBeganToken = menuEndedToken = screenToken = sleepToken = wakeToken = spaceToken = nil;
         [spaceObserver.defaults removeObserver:spaceObserver forKeyPath:spaceLayoutKey];
         spaceObserver = nil;
         CFRunLoopObserverInvalidate(observer);
@@ -914,8 +987,20 @@ void sbar_render(const uint8_t *bytes, size_t length) {
 @implementation SbarPopupView
 - (BOOL)isFlipped { return YES; }
 
+/// Command-C usually comes from the main menu, which sbar does not have.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if ((flags & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand) {
+        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        NSResponder *target = self.window.firstResponder;
+        if ([key isEqual:@"c"]) return [target tryToPerform:@selector(copy:) with:self];
+        if ([key isEqual:@"a"]) return [target tryToPerform:@selector(selectAll:) with:self];
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (NSTextField *)addText:(NSColor *)tint {
-    NSTextField *field = [NSTextField wrappingLabelWithString:@""];
+    NSTextField *field = [SbarText wrappingLabelWithString:@""];
     field.font = [NSFont systemFontOfSize:13];
     field.textColor = tint;
     [self addSubview:field];
@@ -944,8 +1029,9 @@ void sbar_render(const uint8_t *bytes, size_t length) {
 - (NSSize)show:(NSDictionary *)popup {
     const double padding = 16, spacing = 8, widest = 448;
     self.popup = popup;
-    self.text.stringValue = popup[@"text"];
-    self.error.stringValue = popup[@"error"];
+    // Setting a field, even to what it shows, drops what is selected in it.
+    if (![self.text.stringValue isEqual:popup[@"text"]]) self.text.stringValue = popup[@"text"];
+    if (![self.error.stringValue isEqual:popup[@"error"]]) self.error.stringValue = popup[@"error"];
     double width = 88, y = padding;
     self.list.frame = NSMakeRect(0, 0, [popup[@"width"] doubleValue], [popup[@"height"] doubleValue]);
     for (NSView *view in @[ self.text, self.scroll, self.error ]) {

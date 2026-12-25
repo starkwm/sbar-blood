@@ -85,6 +85,8 @@ pub struct Node {
     pub divider: bool
     /// Only a background: its children follow as nodes of their own.
     pub group: bool
+    /// Whether its text can be selected. Such an item has nothing but text.
+    pub selectable: bool = false
     /// Shown on a right-click, unless empty.
     pub menu: Vec<MenuEntry> = []
 }
