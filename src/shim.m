@@ -1042,6 +1042,13 @@ int64_t sbar_from_local(int64_t seconds, const uint8_t *bytes, size_t length) {
     }
 }
 
+/// The reverse of `sbar_from_local`.
+int64_t sbar_to_local(int64_t seconds, const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        return seconds + [zoneNamed(bytes, length) secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
+    }
+}
+
 /// Matches `TimeSplit` in bar.blood.
 typedef struct { int64_t days, hours, minutes, seconds, rest; } TimeSplit;
 

@@ -77,6 +77,14 @@ priv fn field_names(kind: ItemType) -> Vec<str> {
             "value", "id", "symbol", "status", "names", "connected", "available", "services", "name", "serviceId", "index",
             "total", "first", "last", "separator",
         ]
+        .Calendar => [
+            "value", "id", "symbol", "title", "calendar", "startTime", "endTime", "minutesUntil", "allDay", "status", "available",
+        ]
+        .Reminders => [
+            "value", "id", "symbol", "status", "available", "total", "dueTodayCount", "overdueCount", "upcomingCount", "undatedCount",
+            "hasNext", "title", "list", "listId", "dueDate", "dueTime", "due", "allDay", "hasDueDate", "nextStatus", "error",
+        ]
+        .Mail => ["value", "id", "symbol", "unreadCount", "status", "available"]
         .Thermal => ["value", "id", "symbol", "status", "nominal", "throttled", "lowPower"]
         _ => ["value", "id", "symbol"]
     }
@@ -101,15 +109,19 @@ priv fn allowed_values(kind: ItemType, name: str) -> Vec<str> {
             .Privacy => ["active", "idle", "unavailable"]
             .InputSource => ["available", "unavailable"]
             .Vpn => ["connected", "connecting", "disconnected", "disconnecting", "unavailable"]
+            .Calendar => ["empty", "loading", "ongoing", "unauthorized", "unavailable", "upcoming"]
+            .Reminders => ["dueToday", "empty", "loading", "overdue", "unauthorized", "unavailable", "undated", "upcoming"]
+            .Mail => ["available", "closed", "unauthorized", "unavailable"]
             .Thermal => ["critical", "fair", "nominal", "serious"]
             _ => []
         }
+        "nextStatus" => ["dueToday", "overdue", "undated", "upcoming"]
         "source" => ["Music", "Spotify"]
         "phase" => ["focus", "longBreak", "shortBreak"]
         "direction" => ["download", "upload"]
         "available" | "charging" | "pluggedIn" | "muted" | "playing" | "stale" | "isDay" | "passed" | "connected" | "active" | "focused" | "visible" | "fullscreen" | "first"
             | "last" | "lowBattery" | "indefinite" | "display" | "microphone" | "camera" | "nominal" | "throttled"
-            | "lowPower" => ["false", "true"]
+            | "lowPower" | "allDay" | "hasNext" | "hasDueDate" => ["false", "true"]
         _ => []
     }
 }

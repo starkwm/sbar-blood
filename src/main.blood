@@ -29,6 +29,10 @@ pub fn run(arguments: [str]) -> u8 needs {
             .Ok(_) => print("Configuration is valid.")
             .Err(e) => complain(e.message)
         }
+        .ReminderLists => match (try Sensors.reminder_lists()) {
+            .Ok(lists) => print(lists)
+            .Err(e) => complain(e.message)
+        }
         .Send { request, socket } => match (try send(request, socket)) {
             .Ok(ok) => if ok { 0 } else { 1 }
             .Err(e) => complain(e.message)

@@ -13,6 +13,9 @@ void sbar_watch_privacy(int on);
 void sbar_watch_input_source(int on);
 void sbar_watch_vpn(int on);
 void sbar_watch_thermal(int on);
+void sbar_watch_calendar(int on);
+void sbar_watch_reminders(int on);
+void sbar_watch_mail(int on);
 
 /// Writes at most `capacity` bytes of `text` as UTF-8. Returns how many, which is 0 for NULL.
 static inline uint32_t copy_string(CFStringRef text, uint8_t *out, size_t capacity) {

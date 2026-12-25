@@ -81,8 +81,9 @@ pub layer Bar: sbar.Bar, Control {
         state.with_mutex { mut s => s.date.clone() }
     }
     fn is_time_zone(name: str) -> bool { name == "Europe/London" }
-    // Every zone is UTC.
-    fn from_local(seconds: i64, _time_zone: str) -> i64 { seconds }
+    // Every zone is UTC, but for one an hour ahead of it.
+    fn from_local(seconds: i64, time_zone: str) -> i64 { if time_zone == "Ahead" { seconds - 3600 } else { seconds } }
+    fn to_local(seconds: i64, time_zone: str) -> i64 { if time_zone == "Ahead" { seconds + 3600 } else { seconds } }
     fn split_time(from_ms: i64, to_ms: i64, _time_zone: str) -> sbar.TimeSplit {
         let left = to_ms - from_ms
         sbar.TimeSplit {
@@ -200,7 +201,19 @@ pub service SensorControl {
     fn checking() -> Vec<str>
     fn finish_disk(path: str, volume: Option<sbar.DiskVolume>)
     fn announce(heard: sbar.Announcement)
+    /// Answers the last `read_calendar`, and so on. Without a question there is nothing to answer.
+    fn answer_calendar(calendar: sbar.Calendar)
+    fn answer_reminders(reminders: sbar.Reminders)
+    fn answer_mail(mail: sbar.Mail)
+    /// What has been asked for and not yet answered.
+    fn asked() -> Vec<str>
     fn watched() -> sbar.Watched
+}
+
+/// Replaces the question about the same thing.
+priv fn ask_about(mut asked: Vec<str>, topic: str, question: str) {
+    asked.retain { other => !other.starts_with(topic) }
+    if !question.is_empty() { asked.push(question.clone()) }
 }
 
 priv struct SensorState {
@@ -225,6 +238,10 @@ priv struct SensorState {
     checking: Vec<str> = []
     reports: Vec<sbar.DiskReport> = []
     heard: Vec<sbar.Announcement> = []
+    asked: Vec<str> = []
+    calendar: Option<sbar.Calendar> = .None
+    reminders: Option<sbar.Reminders> = .None
+    mail: Option<sbar.Mail> = .None
     watched: sbar.Watched = sbar.Watched {}
 }
 
@@ -293,6 +310,34 @@ pub layer Sensors: sbar.Sensors, SensorControl {
             (try s.reports.remove(0)).ok()
         }
     }
+    fn read_calendar(days: i64) { state.with_mutex { mut s => ask_about(mut s.asked, "calendar", "calendar $days") } }
+    fn next_calendar() -> Option<sbar.Calendar> {
+        state.with_mutex { mut s =>
+            let found = s.calendar.clone()
+            s.calendar = .None
+            found
+        }
+    }
+    fn read_reminders(lists: Option<Vec<str>>) {
+        let wanted = if lists is .Some(ids) { std.text.join(ids, ",") } else { "all" }
+        state.with_mutex { mut s => ask_about(mut s.asked, "reminders", "reminders $wanted") }
+    }
+    fn next_reminders() -> Option<sbar.Reminders> {
+        state.with_mutex { mut s =>
+            let found = s.reminders.clone()
+            s.reminders = .None
+            found
+        }
+    }
+    fn reminder_lists() -> str fails { sbar.DaemonError } { "[]" }
+    fn read_mail() { state.with_mutex { mut s => ask_about(mut s.asked, "mail", "mail") } }
+    fn next_mail() -> Option<sbar.Mail> {
+        state.with_mutex { mut s =>
+            let found = s.mail
+            s.mail = .None
+            found
+        }
+    }
     fn next_playback() -> Option<sbar.Announcement> {
         state.with_mutex { mut s =>
             if s.heard.is_empty() { return .None }
@@ -336,5 +381,24 @@ pub layer Sensors: sbar.Sensors, SensorControl {
         }
     }
     fn announce(heard: sbar.Announcement) { state.with_mutex { mut s => s.heard.push(heard.clone()) } }
+    fn answer_calendar(calendar: sbar.Calendar) {
+        state.with_mutex { mut s =>
+            ask_about(mut s.asked, "calendar", "")
+            s.calendar = .Some(calendar.clone())
+        }
+    }
+    fn answer_reminders(reminders: sbar.Reminders) {
+        state.with_mutex { mut s =>
+            ask_about(mut s.asked, "reminders", "")
+            s.reminders = .Some(reminders.clone())
+        }
+    }
+    fn answer_mail(mail: sbar.Mail) {
+        state.with_mutex { mut s =>
+            ask_about(mut s.asked, "mail", "")
+            s.mail = .Some(mail)
+        }
+    }
+    fn asked() -> Vec<str> { state.with_mutex { mut s => s.asked.clone() } }
     fn watched() -> sbar.Watched { state.with_mutex { mut s => s.watched } }
 }

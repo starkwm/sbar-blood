@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "bar": { "height": 36, "displays": "main" },
+  "theme": {
+    "background": "#1E1E2EF2",
+    "horizontalPadding": 12,
+    "itemSpacing": 16,
+    "itemStyle": { "tint": "#CDD6F4" }
+  },
+  "items": {
+    "left": [
+      {
+        "id": "next-event",
+        "type": "calendar",
+        "calendar": { "lookaheadDays": 3, "tints": { "ongoing": "#A6E3A1" } }
+      }
+    ],
+    "right": [
+      {
+        "id": "tasks",
+        "type": "reminders",
+        "popup": "Reminders",
+        "reminders": { "tints": { "overdue": "#F38BA8" } },
+        "children": [
+          {
+            "id": "next-task",
+            "type": "reminders",
+            "text": "{{#hasNext}}{{title}} · {{list}} · {{due}}{{/hasNext}}{{^hasNext}}{{value}}{{/hasNext}}",
+            "reminders": { "showSymbol": false }
+          }
+        ]
+      },
+      { "id": "mail", "type": "mail", "mail": { "pollInterval": 30 } }
+    ]
+  }
+}

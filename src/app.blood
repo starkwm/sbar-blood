@@ -42,6 +42,19 @@ pub struct App {
     keep_awake: Option<KeepAwake> = .None
     /// When its remaining minutes next change, or it ends.
     keep_awake_due: Option<u64> = .None
+    calendar: Option<CalendarState> = .None
+    reminders: Option<RemindersState> = .None
+    mail: Option<Mail> = .None
+    /// How many days of events, and which lists of reminders, the items ask for between them. The outer ones
+    /// are `.None` when no item shows them.
+    calendar_days: Option<i64> = .None
+    reminder_lists: Option<Option<Vec<str>>> = .None
+    /// How long to leave Mail alone after each answer.
+    mail_interval_ns: Option<u64> = .None
+    /// When to read the calendar and reminders next, and when what they hold next changes.
+    agenda_due: Option<u64> = .None
+    turn_due: Option<u64> = .None
+    mail_due: Option<u64> = .None
     asleep: bool = false
     /// When to sample the CPU, memory, disks and throughput next, while an item shows one of them.
     sample_due: Option<u64> = .None
@@ -89,6 +102,7 @@ priv const SPACES_DELAY_NS: u64 = 50_000_000
 /// A desktop transition can leave the Spaces incomplete for a moment, so they are read again.
 priv const SPACES_RETRY_NS: u64 = 100_000_000
 priv const SPACES_RETRIES: u64 = 3
+priv const AGENDA_INTERVAL_NS: u64 = 60_000_000_000
 
 pub fn App.new(path: str, front_application: FrontApplication) -> App needs {
     Bar, Shell, Sensors, skylight.spaces.Spaces, std.sys.Clock, std.sys.Fs,
@@ -171,7 +185,8 @@ priv fn App.report_values(mut app: App) needs { Bar } {
         for other in app.reported {
             if other.kind == item.kind && other.name == name { old = .Some(other.text.clone()) }
         }
-        let reading = app.live(item)
+        // These follow what the item shows, as its settings decide what it counts.
+        let reading = if item.kind == .Reminders { app.held(item) } else { app.live(item) }
         let new: Option<str> = if reading == .None { old.clone() } else { .Some(event_text(item, reading)) }
         let .Some(text) = new else { continue }
         reported.push(Reported { kind: item.kind, name: name.clone(), text: text.clone() })
@@ -292,11 +307,7 @@ priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_0
 
 /// What the item shows now, with any time already formatted.
 priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar, std.sys.Clock } {
-    let reading = app.live(item)
-    for snapshot in app.snapshots {
-        // One taken before there was anything to read is still empty.
-        if snapshot.id == item.id && snapshot.reading != .None { reading = snapshot.reading.clone() }
-    }
+    let reading = app.held(item)
     if item.kind == .Countdown && reading == .None { return .Time(wall_ms()) }
     if item.kind != .Datetime { return reading }
     .Text(Bar.format_date(DateFormat {
@@ -306,6 +317,15 @@ priv fn App.reading_of(app: App, item: Item) -> Reading needs { Bar, std.sys.Clo
         time_zone: item.time_zone.clone()
         at_ms: if reading is .Time(at) { .Some(at) } else { .None }
     }))
+}
+
+/// The item's reading as of its last refresh.
+priv fn App.held(app: App, item: Item) -> Reading {
+    for snapshot in app.snapshots {
+        // One taken before there was anything to read is still empty.
+        if snapshot.id == item.id && snapshot.reading != .None { return snapshot.reading.clone() }
+    }
+    app.live(item)
 }
 
 /// The item's latest reading, whatever its refresh policy. A live clock has none, meaning now.
@@ -357,6 +377,9 @@ priv fn App.live(app: App, item: Item) -> Reading {
         .Vpn => if app.vpn is .Some(services) { .Vpn(services.clone()) } else { .None }
         .Thermal => if app.thermal is .Some(thermal) { .Thermal(thermal) } else { .None }
         .Pomodoro => if app.pomodoro is .Some(timer) { .Pomodoro(timer.clone()) } else { .None }
+        .Calendar => if app.calendar is .Some(state) { .Calendar(state.clone()) } else { .None }
+        .Reminders => if app.reminders is .Some(state) { .Reminders(state.clone()) } else { .None }
+        .Mail => if app.mail is .Some(mail) { .Mail(mail) } else { .None }
         _ => .None
     }
 }
@@ -389,6 +412,7 @@ pub fn App.sense(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
     while Sensors.next_playback() is .Some(heard) {
         if app.shows(.Media) { record_playback(mut app.players, heard) }
     }
+    app.take_agenda()
     app.fill_snapshots()
     app.update()
 }
@@ -503,6 +527,9 @@ priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
         input_source: app.shows(.InputSource)
         vpn: app.shows(.Vpn)
         thermal: app.shows(.Thermal)
+        calendar: app.shows(.Calendar)
+        reminders: app.shows(.Reminders)
+        mail: app.shows(.Mail)
     })
     app.read_sensors()
     app.start_disks()
@@ -513,6 +540,119 @@ priv fn App.start_sensors(mut app: App) needs { Sensors, std.sys.Clock } {
         app.sample(false)
     } else {
         app.sample_due = .None
+    }
+}
+
+/// Reads what the calendar, reminders and mail items ask for between them, at once when that has changed.
+priv fn App.start_agenda(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
+    let days: Option<i64> = .None
+    let lists: Option<Option<Vec<str>>> = .None
+    let interval: Option<u64> = .None
+    for index in 0..app.config.items.len() {
+        if !app.config.is_active(index) { continue }
+        match app.config.items[index].settings {
+            .Calendar(settings) => if settings.days > (days ?? 0) { days = .Some(settings.days) }
+            .Mail { interval_ns } => if interval_ns < (interval ?? std.u64.MAX) { interval = .Some(interval_ns) }
+            .Reminders(settings) => {
+                let together: Option<Vec<str>> = settings.lists.clone()
+                if lists is .Some(others) {
+                    together = if others is .Some(ids) && settings.lists is .Some(more) {
+                        .Some(join_ids(ids, more))
+                    } else {
+                        .None
+                    }
+                }
+                lists = .Some(together)
+            }
+            _ => {}
+        }
+    }
+    if days.is_none() { app.calendar = .None }
+    if lists != app.reminder_lists {
+        // What came from other lists must not show for these.
+        app.reminders = .None
+        for at in 0..app.snapshots.len() {
+            if app.snapshots[at].reading is .Reminders(_) { app.snapshots[at].reading = .None }
+        }
+    }
+    let changed = days != app.calendar_days || lists != app.reminder_lists
+    app.calendar_days = days
+    app.reminder_lists = lists
+    if changed || app.agenda_due.is_none() { app.read_agenda() }
+
+    if interval.is_none() { app.mail = .None }
+    if interval != app.mail_interval_ns || app.mail_due.is_none() {
+        app.mail_due = .None
+        if interval.is_some() { Sensors.read_mail() }
+    }
+    app.mail_interval_ns = interval
+}
+
+priv fn join_ids(ids: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let joined = ids.clone()
+    for id in more {
+        if !joined.contains(id) { joined.push(id.clone()) }
+    }
+    joined
+}
+
+/// Starts reading the calendar and reminders, if any item shows them.
+priv fn App.read_agenda(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
+    if app.calendar_days is .Some(days) { Sensors.read_calendar(days) }
+    if app.reminder_lists is .Some(lists) { Sensors.read_reminders(lists) }
+    app.agenda_due = if app.calendar_days.is_some() || app.reminder_lists.is_some() {
+        .Some(std.sys.Clock.now() + AGENDA_INTERVAL_NS)
+    } else {
+        .None
+    }
+    app.turn_agenda()
+}
+
+/// Takes in what has been read of the calendar, reminders and mail.
+priv fn App.take_agenda(mut app: App) needs { Bar, Sensors, std.sys.Clock } {
+    if Sensors.next_calendar() is .Some(calendar) && app.calendar_days.is_some() {
+        app.calendar = .Some(CalendarState { calendar: calendar.clone(), now_ms: 0 })
+    }
+    let read = Sensors.next_reminders()
+    if read is .Some(found) && app.reminder_lists.is_some() { app.reminders = .Some(RemindersState.new(found)) }
+    app.turn_agenda()
+    if read.is_some() { app.drop_failed_reminders() }
+    if Sensors.next_mail() is .Some(mail) && app.mail_interval_ns is .Some(interval) {
+        app.mail = .Some(mail)
+        app.mail_due = .Some(std.sys.Clock.now() + interval)
+    }
+}
+
+/// Moves the calendar and reminders on to the present, and works out when they next change by themselves.
+priv fn App.turn_agenda(mut app: App) needs { Bar, std.sys.Clock } {
+    let now = wall_ms()
+    let next: Option<i64> = .None
+    if app.calendar is .Some(state) {
+        let turned = CalendarState { calendar: state.calendar.clone(), now_ms: now }
+        next = turned.next_change_ms()
+        app.calendar = .Some(turned)
+    }
+    if app.reminders is .Some(state) {
+        let turned = state.clone()
+        turned.set_now(now)
+        let change = turned.next_change_ms()
+        if change < (next ?? std.i64.MAX) { next = .Some(change) }
+        app.reminders = .Some(turned)
+    }
+    app.turn_due = if next is .Some(at) {
+        .Some(std.sys.Clock.now() + (if at > now { at - now } else { 1 }).to_u64() * 1_000_000)
+    } else {
+        .None
+    }
+}
+
+/// Reminders that can no longer be read must not stay on show, even in an item that holds its value.
+priv fn App.drop_failed_reminders(mut app: App) {
+    let .Some(state) = app.reminders else { return }
+    for at in 0..app.snapshots.len() {
+        let id = app.snapshots[at].id.clone()
+        let .Some(item) = app.item_named(id) else { continue }
+        if item.settings is .Reminders(settings) && !state.is_available(settings) { app.snapshots[at].reading = .Reminders(state.clone()) }
     }
 }
 
@@ -692,6 +832,7 @@ priv fn App.start_items(mut app: App, previous: Configuration) needs { Bar, Shel
     app.start_pomodoro()
     app.start_keep_awake()
     app.start_plugins(previous)
+    app.start_agenda()
     let commands: Vec<CommandRun> = []
     let snapshots: Vec<Snapshot> = []
     let starting: Vec<u64> = []
@@ -811,6 +952,7 @@ priv fn same_source(a: Item, b: Item) -> bool {
     if a.settings is .Weather(first) && b.settings is .Weather(second) {
         return first.latitude == second.latitude && first.longitude == second.longitude
     }
+    if a.kind == .Reminders { return a.settings == b.settings }
     if shows_input(a) != shows_input(b) { return false }
     let .Command(first) = a.settings else { return true }
     let .Command(second) = b.settings else { return false }
@@ -823,7 +965,7 @@ priv fn holds_value(item: Item) -> bool {
     match item.kind {
         .Datetime | .FrontApplication | .Battery | .Volume | .Network | .Cpu | .Memory | .Disk | .Throughput | .Media | .Countdown | .Weather | .Pomodoro
             | .Spaces | .Bluetooth | .AudioDevice | .Microphone | .KeepAwake | .Privacy | .InputSource
-            | .Vpn | .Thermal => {}
+            | .Vpn | .Thermal | .Calendar | .Reminders | .Mail => {}
         _ => return false
     }
     if item.refresh is .Some(refresh) { refresh.mode != .Event } else { false }
@@ -907,6 +1049,7 @@ pub fn App.finish(mut app: App, report: Report) needs { Bar, Shell, std.sys.Cloc
 /// How long until `run_due` has something to do.
 pub fn App.next_due_ns(app: App) -> Option<u64> needs { std.sys.Clock } {
     let next = earliest(earliest(app.sample_due, app.spaces_due), earliest(app.pomodoro_due, app.keep_awake_due))
+    next = earliest(earliest(next, app.mail_due), earliest(app.agenda_due, app.turn_due))
     for watch in app.weather { next = earliest(next, watch.due) }
     for run in app.commands { next = earliest(next, run.due) }
     for run in app.plugins { next = earliest(next, run.due) }
@@ -929,6 +1072,12 @@ pub fn App.run_due(mut app: App) needs { Bar, Shell, Sensors, skylight.spaces.Sp
     if app.spaces_due is .Some(due) && due <= now { app.check_spaces() }
     if app.pomodoro_due is .Some(due) && due <= now { app.check_pomodoro(false) }
     if app.keep_awake_due is .Some(due) && due <= now { app.check_keep_awake() }
+    if app.agenda_due is .Some(due) && due <= now { app.read_agenda() }
+    if app.turn_due is .Some(due) && due <= now { app.turn_agenda() }
+    if app.mail_due is .Some(due) && due <= now {
+        app.mail_due = .None
+        Sensors.read_mail()
+    }
     for at in 0..app.weather.len() {
         if app.weather[at].due is .Some(due) && due <= now { app.fetch_weather(at) }
     }
@@ -1003,6 +1152,9 @@ priv fn App.stop_items(mut app: App) needs { Shell } {
     app.throughput = Throughput {}
     app.sample_due = .None
     app.spaces_due = .None
+    app.agenda_due = .None
+    app.turn_due = .None
+    app.mail_due = .None
 }
 
 /// Starts every command, plugin and snapshot afresh.

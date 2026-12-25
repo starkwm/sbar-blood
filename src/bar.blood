@@ -199,6 +199,8 @@ pub service Bar {
     /// Turns seconds since 1970 on a clock in the zone into seconds since 1970 in UTC. An empty zone is
     /// the Mac's own, here and below.
     fn from_local(seconds: i64, time_zone: str) -> i64
+    /// The reverse of `from_local`.
+    fn to_local(seconds: i64, time_zone: str) -> i64
     /// The time between two moments, in milliseconds since 1970. Its days are the zone's calendar days.
     fn split_time(from_ms: i64, to_ms: i64, time_zone: str) -> TimeSplit
     /// Plays the system's Glass sound.
@@ -230,6 +232,7 @@ pub extern service AppKit {
     fn is_time_zone(name: [u8]) -> i32 = "sbar_is_time_zone"
     fn format_date(format: [u8], mut out: [u8]) -> i64 = "sbar_format_date"
     fn from_local(seconds: i64, time_zone: [u8]) -> i64 = "sbar_from_local"
+    fn to_local(seconds: i64, time_zone: [u8]) -> i64 = "sbar_to_local"
     fn split_time(from_ms: i64, to_ms: i64, time_zone: [u8], mut split: TimeSplit) = "sbar_split_time"
     fn play_sound() -> i32 = "sbar_play_sound"
     fn format_bytes(count: u64, memory: i32, mut out: [u8]) -> i64 = "sbar_format_bytes"
@@ -294,6 +297,7 @@ pub layer Bar.Live: Bar needs { AppKit } {
     }
     fn is_time_zone(name: str) -> bool { AppKit.is_time_zone(std.bytes.of_str(name)) != 0 }
     fn from_local(seconds: i64, time_zone: str) -> i64 { AppKit.from_local(seconds, std.bytes.of_str(time_zone)) }
+    fn to_local(seconds: i64, time_zone: str) -> i64 { AppKit.to_local(seconds, std.bytes.of_str(time_zone)) }
     fn split_time(from_ms: i64, to_ms: i64, time_zone: str) -> TimeSplit {
         let split = TimeSplit {}
         AppKit.split_time(from_ms, to_ms, std.bytes.of_str(time_zone), mut split)

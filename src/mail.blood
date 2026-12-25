@@ -1,0 +1,20 @@
+/// How a `mail` item shows the unread count of Mail's inboxes.
+namespace sbar
+
+fn present_mail(item: Item, mail: Mail, mut fields: Vec<Field>) -> Look {
+    let (status, text, count): (str, str, str) = match mail {
+        .Unread(count) => ("available", "$count unread", "$count")
+        .Closed => ("closed", "Mail closed", "")
+        .Unauthorized => ("unauthorized", "Mail permission denied", "")
+        .Unavailable => ("unavailable", "Mail unavailable", "")
+    }
+    let available = status == "available"
+    fields.push(Field { name: "status", value: status })
+    fields.push(Field { name: "unreadCount", value: count.clone() })
+    fields.push(flag("available", available))
+    Look {
+        text: text.clone()
+        label: if available { "Inbox, $text" } else { text.clone() }
+        symbol: pick(item, true, .None, if available && count != "0" { "envelope.badge" } else { "envelope" })
+    }
+}

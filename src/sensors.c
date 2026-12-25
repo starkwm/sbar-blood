@@ -30,6 +30,9 @@ enum {
     WATCH_INPUT_SOURCE = 64,
     WATCH_VPN = 128,
     WATCH_THERMAL = 256,
+    WATCH_CALENDAR = 512,
+    WATCH_REMINDERS = 1024,
+    WATCH_MAIL = 2048,
 };
 /// Matches `Connection` in sensors.blood, with -1 for not known yet.
 enum { UNKNOWN = -1, WIFI, ETHERNET, CELLULAR, OTHER, OFFLINE };
@@ -368,6 +371,9 @@ void sbar_sensors_watch(uint32_t wanted) {
     if (changed & WATCH_INPUT_SOURCE) sbar_watch_input_source((wanted & WATCH_INPUT_SOURCE) != 0);
     if (changed & WATCH_VPN) sbar_watch_vpn((wanted & WATCH_VPN) != 0);
     if (changed & WATCH_THERMAL) sbar_watch_thermal((wanted & WATCH_THERMAL) != 0);
+    if (changed & WATCH_CALENDAR) sbar_watch_calendar((wanted & WATCH_CALENDAR) != 0);
+    if (changed & WATCH_REMINDERS) sbar_watch_reminders((wanted & WATCH_REMINDERS) != 0);
+    if (changed & WATCH_MAIL) sbar_watch_mail((wanted & WATCH_MAIL) != 0);
 }
 
 /// Returns whether anything changed since the last call.

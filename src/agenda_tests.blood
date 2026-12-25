@@ -1,0 +1,232 @@
+namespace sbar
+
+priv const HOUR_MS: i64 = 3_600_000
+
+priv fn event(title: str, start_ms: i64, end_ms: i64, all_day: bool = false) -> CalendarEvent {
+    CalendarEvent { title: title.clone(), calendar: "Work", start_ms, end_ms, all_day }
+}
+
+priv fn events_at(now_ms: i64, events: Vec<CalendarEvent>) -> Reading {
+    .Calendar(CalendarState { calendar: Calendar { access: .Granted, events: events.clone() }, now_ms })
+}
+
+/// A reminder in the list "home", due at a time or on the day that starts then.
+priv fn reminder(title: str, seconds: i64, timed: bool = true) -> Reminder {
+    Reminder { id: title.clone(), list: "home", title: title.clone(), has_due: true, valid: true, timed, seconds }
+}
+
+priv fn found(reminders: Vec<Reminder>) -> Reminders {
+    Reminders { access: .Granted, lists: [ReminderList { id: "home", title: "Home" }], reminders: reminders.clone() }
+}
+
+priv fn reminders_at(now_ms: i64, reminders: Vec<Reminder>) -> RemindersState needs { Bar } {
+    let state = RemindersState.new(found(reminders))
+    state.set_now(now_ms)
+    state
+}
+
+/// The text of a reminders item with this template and settings.
+priv fn tasks_text(text: str, settings: str, state: RemindersState) -> str needs { Bar } fails { ConfigError } {
+    look("reminders", ",\"text\":\"$text\",\"reminders\":{$settings}", .Reminders(state.clone()))?.text
+}
+
+test "a calendar item prefers events that are on, then those with a time" {
+    provide { fake.Bar } {
+        let events: Vec<CalendarEvent> = [
+            event("Later", 5 * HOUR_MS, 6 * HOUR_MS)
+            event(" ", 3 * HOUR_MS + 1, 4 * HOUR_MS)
+            event("Holiday", 0, 24 * HOUR_MS, true)
+            event("Standup", HOUR_MS, 2 * HOUR_MS)
+        ]
+        let on = look("calendar", "", events_at(HOUR_MS, events))?
+        assert on.text == "Now Standup"
+        assert on.label == "Calendar, Now Standup"
+        assert name_of(on) == "calendar.badge.clock"
+        assert look("calendar", "", events_at(2 * HOUR_MS, events))?.text == "All day Holiday"
+        let next = ",\"text\":\"{{status}} {{title}} {{minutesUntil}} {{calendar}} {{startTime}}\",\"calendar\":{\"includeAllDay\":false}"
+        // Part of a minute counts as a whole one.
+        assert look("calendar", next, events_at(2 * HOUR_MS, events))?.text == "upcoming Untitled event 61 Work at 10800001"
+        assert look("calendar", next, events_at(6 * HOUR_MS, events))?.text == "empty    "
+        let far: Vec<CalendarEvent> = [event("Trip", 24 * HOUR_MS, 25 * HOUR_MS)]
+        assert look("calendar", ",\"calendar\":{\"lookaheadDays\":1}", events_at(0, far))?.text == "No events"
+        assert look("calendar", ",\"calendar\":{\"lookaheadDays\":1}", events_at(1, far))?.text == "at 86400000 Trip"
+    }
+}
+
+test "a calendar item tells no events from none that it can read" {
+    provide { fake.Bar } {
+        let settings = ",\"calendar\":{\"hideWhenEmpty\":true,\"tints\":{\"unauthorized\":\"#ff0000\"}}"
+        assert look("calendar", settings, .None)?.text == "Loading calendar"
+        assert look("calendar", settings, events_at(0, []))?.hidden
+        let denied = look("calendar", settings, .Calendar(CalendarState { calendar: Calendar { access: .Unauthorized }, now_ms: 0 }))?
+        assert denied.text == "Calendar permission denied"
+        assert denied.tint == .Some("#ff0000")
+        assert !denied.hidden
+    }
+}
+
+test "reminders are counted by day and the most pressing one comes next" {
+    provide { fake.Bar } {
+        let day = 86_400i64
+        let undated = Reminder { id: "u", list: "home", title: "Someday" }
+        let reminders: Vec<Reminder> = [
+            undated.clone()
+            reminder("Week", 8 * day, false)
+            reminder("Beyond", 9 * day, false)
+            reminder("Today", day, false)
+            reminder("Noon", day + 12 * 3600)
+            reminder("Noon", day + 12 * 3600)
+            reminder("Yesterday", 0, false)
+        ]
+        let state = reminders_at(day * 1000 + 12 * HOUR_MS, reminders)
+        let fields = "{{overdueCount}} {{dueTodayCount}} {{upcomingCount}} {{undatedCount}} {{total}} {{title}}"
+        assert tasks_text(fields, "", state)? == "1 2 1 0 4 Yesterday"
+        assert tasks_text(fields, "\"includeUndated\":true,\"lookaheadDays\":8", state)? == "1 2 2 1 6 Yesterday"
+        assert look("reminders", "", .Reminders(state))?.label
+            == "Reminders, 2 due today, 1 overdue, 1 upcoming, 0 undated, Yesterday, Home, at 0"
+        // On the same day a time comes before the whole day. Exactly at that time it is still due.
+        let due: Vec<Reminder> = [reminders[3].clone(), reminders[4].clone()]
+        assert tasks_text("{{value}}: {{title}} {{nextStatus}} {{due}}", "", reminders_at(day * 1000 + 12 * HOUR_MS, due))?
+            == "2 due · 0 overdue: Noon dueToday at 129600000 at 129600000"
+        assert tasks_text("{{nextStatus}} {{title}}", "", reminders_at(day * 1000 + 12 * HOUR_MS + 1, due))? == "overdue Noon"
+        assert tasks_text("{{value}} {{due}}", "\"includeUndated\":true", reminders_at(0, [undated.clone()]))? == "1 undated No due date"
+        assert look("reminders", ",\"reminders\":{\"hideWhenEmpty\":true}", .Reminders(reminders_at(0, [undated])))?.hidden
+    }
+}
+
+test "reminders with a time zone are due there, and change when due or at midnight" {
+    provide { fake.Bar } {
+        let abroad = Reminder { zone: "Ahead", ..reminder("Call", 3 * 3600) }
+        assert reminders_at(0, [abroad.clone()]).tasks[0].due == .Time { at_ms: 2 * HOUR_MS, day: 0 }
+        assert reminders_at(0, [abroad.clone()]).next_change_ms() == 2 * HOUR_MS + 1
+        assert reminders_at(2 * HOUR_MS + 1, [abroad]).next_change_ms() == 24 * HOUR_MS
+    }
+}
+
+test "reminders that cannot all be read are not counted" {
+    provide { fake.Bar } {
+        let state = reminders_at(0, [reminder("Call", 60)])
+        assert tasks_text("{{total}}{{value}}", "\"listIds\":[\"home\",\"gone\"]", state)? == "A selected Reminders list is missing. Rediscover list IDs."
+        let broken = reminders_at(0, [Reminder { valid: false, ..reminder("Bad", 0) }])
+        assert tasks_text("{{status}}{{hasNext}} {{error}}", "", broken)? == "unavailablefalse A reminder has an invalid due date."
+        assert look("reminders", "", .None)?.label == "Reminders, Loading reminders"
+        let denied = look("reminders", "", .Reminders(RemindersState.new(Reminders { access: .Unauthorized })))?
+        assert denied.text == "Reminders permission denied"
+        assert name_of(denied) == "exclamationmark.triangle"
+    }
+}
+
+test "a mail item never shows a failure as no mail" {
+    provide { fake.Bar } {
+        let text = ",\"text\":\"{{status}}{{#available}} {{unreadCount}}{{/available}}\""
+        assert look("mail", text, .Mail(.Unread(0)))?.text == "available 0"
+        assert look("mail", text, .Mail(.Closed))?.text == "closed"
+        let unread = look("mail", "", .Mail(.Unread(3)))?
+        assert unread.label == "Inbox, 3 unread"
+        assert name_of(unread) == "envelope.badge"
+        assert name_of(look("mail", "", .Mail(.Unread(0)))?) == "envelope"
+        assert look("mail", "", .Mail(.Unauthorized))?.label == "Mail permission denied"
+    }
+}
+
+test "calendar, reminders and mail settings are checked" {
+    provide { fake.Bar } {
+        let start = "items.left[0]"
+        assert settings_error("calendar", "\"lookaheadDays\":31") == "$start.calendar.lookaheadDays: Must be between 1 and 30."
+        assert settings_error("calendar", "\"timeFormat\":\" \"") == "$start.calendar.timeFormat: Must not be blank."
+        assert settings_error("calendar", "\"symbols\":{\"overdue\":\"x\"}") == "$start.calendar.symbols.overdue: Unknown calendar symbol key."
+        assert settings_error("reminders", "\"tints\":{\"ongoing\":\"#000000\"}") == "$start.reminders.tints.ongoing: Unknown reminders status."
+        for ids in ["", "\"a\",\"a\"", "\" \""] {
+            assert settings_error("reminders", "\"listIds\":[$ids]")
+                == "$start.reminders.listIds: Use unique, nonblank list IDs, or omit listIds for all lists."
+        }
+        assert settings_error("mail", "\"pollInterval\":4") == "$start.mail.pollInterval: Must be a finite number of at least 5 seconds."
+    }
+}
+
+test "calendar items share one read a minute, and turn as events start and end" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("""
+{"id": "a", "type": "calendar"},
+{"id": "b", "type": "calendar", "text": "{{title}}", "calendar": {"lookaheadDays": 9}, "refresh": {"mode": "manual"}}
+""")?
+        let app = start("")?
+        assert fake.SensorControl.asked() == ["calendar 9"]
+        assert labels() == ["Calendar, Loading calendar", "Calendar, Loading calendar"]
+        fake.SensorControl.answer_calendar(Calendar { access: .Granted, events: [event("Standup", 10_000, 20_000)] })
+        app.sense()
+        assert labels() == ["Calendar, at 10000 Standup", "Calendar, at 10000 Standup"]
+        assert app.next_due_ns() == .Some(10 * SECOND_NS)
+        advance(10 * SECOND)
+        app.run_due()
+        assert labels() == ["Calendar, Now Standup", "Calendar, at 10000 Standup"]
+        advance(10 * SECOND)
+        app.run_due()
+        assert labels()[0] == "Calendar, No events"
+        assert fake.SensorControl.asked().is_empty()
+        advance(40 * SECOND)
+        app.run_due()
+        assert fake.SensorControl.asked() == ["calendar 9"]
+
+        write_items("{\"id\": \"x\", \"type\": \"text\"}")?
+        app.reload()
+        assert !fake.SensorControl.watched().calendar
+        assert app.next_due_ns() == .None
+    }
+}
+
+test "reminders items read the lists they show between them, and never keep what can no longer be read" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        let held = "{\"id\": \"h\", \"type\": \"reminders\", \"text\": \"{{title}}{{error}}\", \"reminders\": {\"listIds\": [\"home\"]}, \"refresh\": {\"mode\": \"manual\"}}"
+        write_items(held)?
+        let app = start("")?
+        assert fake.SensorControl.asked() == ["reminders home"]
+        fake.SensorControl.answer_reminders(found([reminder("Call", 60)]))
+        app.sense()
+        assert app.looks[0].text == "Call"
+        fake.SensorControl.answer_reminders(found([reminder("Write", 60)]))
+        app.sense()
+        assert app.looks[0].text == "Call"
+        app.trigger("h")
+        assert app.looks[0].text == "Write"
+
+        // A list disappears, then access.
+        fake.SensorControl.answer_reminders(Reminders { access: .Granted })
+        app.sense()
+        assert app.looks[0].text == "A selected Reminders list is missing. Rediscover list IDs."
+        fake.SensorControl.answer_reminders(Reminders { access: .Unauthorized })
+        app.sense()
+        assert app.looks[0].label == "Reminders, Reminders permission denied"
+
+        write_items("$held, {\"id\": \"w\", \"type\": \"reminders\", \"reminders\": {\"listIds\": [\"work\", \"home\"]}}")?
+        app.reload()
+        assert fake.SensorControl.asked() == ["reminders home,work"]
+        assert app.looks[1].text == "Loading reminders"
+        write_items("$held, {\"id\": \"w\", \"type\": \"reminders\"}")?
+        app.reload()
+        assert fake.SensorControl.asked() == ["reminders all"]
+    }
+}
+
+test "mail is asked again an interval after it answers, and at once when that changes" {
+    provide { fake.Bar, fake.Shell, fake.Sensors, skylight.fake.Spaces, std.sys.Clock.Test, std.sys.MemFs } {
+        write_items("{\"id\": \"a\", \"type\": \"mail\"}, {\"id\": \"b\", \"type\": \"mail\", \"mail\": {\"pollInterval\": 5}}")?
+        let app = start("")?
+        assert fake.SensorControl.asked() == ["mail"]
+        assert app.next_due_ns() == .None
+        advance(3 * SECOND)
+        fake.SensorControl.answer_mail(.Unread(2))
+        app.sense()
+        assert labels() == ["Inbox, 2 unread", "Inbox, 2 unread"]
+        assert app.next_due_ns() == .Some(5 * SECOND_NS)
+        advance(5 * SECOND)
+        app.run_due()
+        assert fake.SensorControl.asked() == ["mail"]
+        fake.SensorControl.answer_mail(.Closed)
+        app.sense()
+        write_items("{\"id\": \"a\", \"type\": \"mail\"}")?
+        app.reload()
+        assert labels() == ["Mail closed"]
+        assert fake.SensorControl.asked() == ["mail"]
+    }
+}

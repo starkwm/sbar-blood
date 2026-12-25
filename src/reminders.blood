@@ -1,0 +1,245 @@
+/// How a `reminders` item counts what is due and chooses the next task, with sbar's default symbols and
+/// wording.
+namespace sbar
+
+/// When a task is due. Days count from the start of 1970, where the Mac is.
+@derive(Copy, Eq, Show)
+pub enum Due {
+    Never
+    /// A due date that is not a date.
+    Invalid
+    Day(i64)
+    Time { at_ms: i64, day: i64 }
+}
+
+@derive(Eq, Show)
+pub struct Task { pub id: str, pub list: str, pub title: str, pub due: Due }
+
+/// What is known of the reminders as of `now_ms`, which is on the day `today`.
+@derive(Eq, Show)
+pub struct RemindersState {
+    pub access: Access
+    pub lists: Vec<ReminderList>
+    pub tasks: Vec<Task>
+    pub now_ms: i64 = 0
+    pub today: i64 = 0
+}
+
+/// In the order in which tasks are chosen.
+@derive(Copy, Eq, Show)
+pub enum TaskGroup { Overdue, DueToday, Upcoming, Undated }
+
+/// The groups that an item shows, or why there are none.
+@derive(Eq, Show)
+priv struct Selection {
+    /// By `TaskGroup`.
+    counts: [i64; 4] = [0, 0, 0, 0]
+    next: Option<(Task, TaskGroup)> = .None
+    /// `unauthorized` or `unavailable`, or empty.
+    failure: str = ""
+    error: str = ""
+}
+
+priv const DAY_SECONDS: i64 = 86_400
+
+/// Works out when each reminder is due where the Mac is now.
+pub fn RemindersState.new(found: Reminders) -> RemindersState needs { Bar } {
+    let tasks: Vec<Task> = []
+    for reminder in found.reminders {
+        let known = false
+        for task in tasks {
+            if task.id == reminder.id { known = true }
+        }
+        if known { continue }
+        let due = if !reminder.has_due {
+            Due.Never
+        } else if !reminder.valid {
+            Due.Invalid
+        } else if !reminder.timed {
+            Due.Day(reminder.seconds / DAY_SECONDS)
+        } else {
+            let at = Bar.from_local(reminder.seconds, reminder.zone)
+            Due.Time { at_ms: at * 1000, day: Bar.to_local(at, "") / DAY_SECONDS }
+        }
+        let title = std.text.join(std.text.split_whitespace(reminder.title), " ")
+        tasks.push(Task {
+            id: reminder.id.clone()
+            list: reminder.list.clone()
+            title: if title.is_empty() { "Untitled reminder" } else { title }
+            due
+        })
+    }
+    RemindersState { access: found.access, lists: found.lists.clone(), tasks }
+}
+
+pub fn RemindersState.set_now(mut state: RemindersState, now_ms: i64) needs { Bar } {
+    state.now_ms = now_ms
+    state.today = Bar.to_local(now_ms / 1000, "") / DAY_SECONDS
+}
+
+/// When a task next becomes overdue, just after it was due, or the day ends.
+pub fn RemindersState.next_change_ms(state: RemindersState) -> i64 needs { Bar } {
+    let next = Bar.from_local((state.today + 1) * DAY_SECONDS, "") * 1000
+    for task in state.tasks {
+        if task.due is .Time { at_ms, .. } && at_ms >= state.now_ms && at_ms + 1 < next { next = at_ms + 1 }
+    }
+    next
+}
+
+/// The group of a task, or `.None` for one that is not to be shown.
+priv fn RemindersState.group(state: RemindersState, task: Task, settings: RemindersSettings) -> Option<TaskGroup> {
+    let (day, overdue): (i64, bool) = match task.due {
+        .Never | .Invalid => return if settings.include_undated { .Some(.Undated) } else { .None }
+        .Day(day) => (day, day < state.today)
+        .Time { at_ms, day } => (day, at_ms < state.now_ms)
+    }
+    if overdue { return .Some(.Overdue) }
+    if day <= state.today { return .Some(.DueToday) }
+    if day <= state.today + settings.days { .Some(.Upcoming) } else { .None }
+}
+
+/// Whether `a` comes before `b`, which is in the same group. On one day, times come before the whole day.
+priv fn precedes(a: Task, b: Task) -> bool {
+    let (first, second) = (order_of(a.due), order_of(b.due))
+    for i in 0..3 {
+        if first[i] != second[i] { return first[i] < second[i] }
+    }
+    let order = if a.title != b.title { a.title.cmp(b.title) } else if a.list != b.list { a.list.cmp(b.list) } else { a.id.cmp(b.id) }
+    order == .Less
+}
+
+priv fn order_of(due: Due) -> [i64; 3] {
+    match due {
+        .Never | .Invalid => [0, 0, 0]
+        .Day(day) => [day, 1, 0]
+        .Time { at_ms, day } => [day, 0, at_ms]
+    }
+}
+
+priv fn group_index(group: TaskGroup) -> u64 {
+    match group {
+        .Overdue => 0
+        .DueToday => 1
+        .Upcoming => 2
+        .Undated => 3
+    }
+}
+
+priv fn RemindersState.select(state: RemindersState, settings: RemindersSettings) -> Selection {
+    match state.access {
+        .Granted => {}
+        .Unauthorized => return Selection { failure: "unauthorized" }
+        .Unavailable => return Selection { failure: "unavailable", error: "Reminders unavailable" }
+    }
+    if settings.lists is .Some(wanted) {
+        let known: Vec<str> = [list.id.clone() for list in state.lists]
+        for id in wanted {
+            if !known.contains(id) {
+                return Selection { failure: "unavailable", error: "A selected Reminders list is missing. Rediscover list IDs." }
+            }
+        }
+    }
+    let selection = Selection {}
+    for task in state.tasks {
+        if settings.lists is .Some(wanted) && !wanted.contains(task.list) { continue }
+        if task.due == .Invalid { return Selection { failure: "unavailable", error: "A reminder has an invalid due date." } }
+        let .Some(group) = state.group(task, settings) else { continue }
+        selection.counts[group_index(group)] += 1
+        if selection.next is .Some(best) {
+            let (other, other_group) = best
+            if group_index(group) > group_index(other_group) || (group == other_group && !precedes(task, other)) { continue }
+        }
+        selection.next = .Some((task.clone(), group))
+    }
+    selection
+}
+
+/// Whether an item with these settings can show the reminders, rather than an error.
+pub fn RemindersState.is_available(state: RemindersState, settings: RemindersSettings) -> bool { state.select(settings).failure.is_empty() }
+
+priv fn group_name(group: TaskGroup) -> str {
+    match group {
+        .Overdue => "overdue"
+        .DueToday => "dueToday"
+        .Upcoming => "upcoming"
+        .Undated => "undated"
+    }
+}
+
+/// `state` is `.None` until the first read.
+fn present_reminders(item: Item, settings: RemindersSettings, state: Option<RemindersState>, mut fields: Vec<Field>) -> Look needs { Bar } {
+    let selection = if state is .Some(known) { known.select(settings) } else { Selection { failure: "loading" } }
+    let available = selection.failure.is_empty()
+    let status = if !available { selection.failure.clone() }
+        else if selection.next is .Some((_, group)) { group_name(group) }
+        else { "empty" }
+    let counts = selection.counts
+    let text = match status {
+        "loading" => "Loading reminders"
+        "unauthorized" => "Reminders permission denied"
+        "unavailable" => selection.error.clone()
+        "empty" => "No reminders due"
+        "upcoming" => "${counts[2]} upcoming"
+        "undated" => "${counts[3]} undated"
+        _ => "${counts[1]} due · ${counts[0]} overdue"
+    }
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(Field { name: "error", value: selection.error.clone() })
+    fields.push(flag("available", available))
+    let label = "Reminders, $text"
+    if available {
+        fields.push(Field { name: "total", value: "${counts[0] + counts[1] + counts[2] + counts[3]}" })
+        fields.push(Field { name: "overdueCount", value: "${counts[0]}" })
+        fields.push(Field { name: "dueTodayCount", value: "${counts[1]}" })
+        fields.push(Field { name: "upcomingCount", value: "${counts[2]}" })
+        fields.push(Field { name: "undatedCount", value: "${counts[3]}" })
+        label = "Reminders, ${counts[1]} due today, ${counts[0]} overdue, ${counts[2]} upcoming, ${counts[3]} undated"
+    }
+    fields.push(flag("hasNext", selection.next.is_some()))
+    if selection.next is .Some((task, group)) {
+        let list = ""
+        if state is .Some(known) {
+            for each in known.lists {
+                if each.id == task.list { list = each.title.clone() }
+            }
+        }
+        let (date, time): (str, str) = match task.due {
+            .Day(day) => (medium_date(Bar.from_local(day * DAY_SECONDS, "") * 1000), "")
+            .Time { at_ms, .. } => (medium_date(at_ms), time_of_day(at_ms, settings.time_format))
+            _ => ("", "")
+        }
+        let due = if date.is_empty() { "No due date" } else if time.is_empty() { date.clone() } else { "$date $time" }
+        fields.push(Field { name: "title", value: task.title.clone() })
+        fields.push(Field { name: "list", value: list.clone() })
+        fields.push(Field { name: "listId", value: task.list.clone() })
+        fields.push(Field { name: "nextStatus", value: group_name(group) })
+        fields.push(flag("allDay", task.due is .Day(_)))
+        fields.push(flag("hasDueDate", !date.is_empty()))
+        fields.push(Field { name: "dueDate", value: date })
+        fields.push(Field { name: "dueTime", value: time })
+        fields.push(Field { name: "due", value: due.clone() })
+        label = "$label, ${task.title}, $list, $due"
+    } else {
+        fields.push(flag("allDay", false))
+        fields.push(flag("hasDueDate", false))
+    }
+    if !selection.error.is_empty() { label = "$label, ${selection.error}" }
+
+    let appearance = status_look(settings.looks, status)
+    let standard = match status {
+        "overdue" => "exclamationmark.circle"
+        "unauthorized" | "unavailable" => "exclamationmark.triangle"
+        _ => "checklist"
+    }
+    Look {
+        text
+        label
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_empty && status == "empty"
+    }
+}
+
+priv fn medium_date(at_ms: i64) -> str needs { Bar } {
+    Bar.format_date(DateFormat { date_style: "medium", time_style: "none", at_ms: .Some(at_ms) })
+}

@@ -63,8 +63,8 @@ test "decode names the setting that is wrong" {
 test "decode rejects sbar settings this version cannot honour, and ignores unknown keys" {
     provide { fake.Bar } {
         let suffix = "is not supported by sbar-blood yet."
-        assert item_error("{\"id\":\"a\",\"type\":\"calendar\"}") == "items.left[0].type: The item type 'calendar' $suffix"
-        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mail\":{}}") == "items.left[0].mail: This setting $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"yabai\"}") == "items.left[0].type: The item type 'yabai' $suffix"
+        assert item_error("{\"id\":\"a\",\"type\":\"text\",\"yabai\":{}}") == "items.left[0].yabai: This setting $suffix"
         assert item_error("{\"id\":\"a\",\"type\":\"text\",\"mystery\":true,\"popup\":null}") == "ok"
     }
 }

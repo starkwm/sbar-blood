@@ -79,6 +79,9 @@ pub enum Reading {
     /// `.None` when the services could not be read.
     Vpn(Option<Vec<VpnService>>)
     Thermal(Thermal)
+    Calendar(CalendarState)
+    Reminders(RemindersState)
+    Mail(Mail)
 }
 
 pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
@@ -96,7 +99,7 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
     // Whether the provider describes itself, whatever text the item shows.
     let described = match item.settings {
         .None | .FrontApplication { .. } => false
-        .Command(_) | .Plugin(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) => true
+        .Command(_) | .Plugin(_) | .Cpu(_) | .Memory(_) | .Disk(_) | .Media(_) | .Countdown(_) | .Weather(_) | .Calendar(_) | .Reminders(_) => true
         _ => reading != .None
     }
     let look = match item.settings {
@@ -157,6 +160,9 @@ pub fn present(item: Item, reading: Reading) -> Look needs { Bar } {
         } else {
             present_missing(item)
         }
+        .Calendar(settings) => present_calendar(item, settings, if reading is .Calendar(state) { .Some(state.clone()) } else { .None }, mut fields)
+        .Reminders(settings) => present_reminders(item, settings, if reading is .Reminders(state) { .Some(state.clone()) } else { .None }, mut fields)
+        .Mail { .. } => if reading is .Mail(mail) { present_mail(item, mail, mut fields) } else { present_missing(item) }
         .Battery(settings) => if reading is .Battery(battery) {
             present_battery(item, settings, battery, mut fields)
         } else {

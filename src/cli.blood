@@ -13,6 +13,7 @@ Usage: sbar [start] [--config PATH]
        sbar pomodoro (status | start | pause | resume | toggle | reset | skip) [--socket PATH]
        sbar keep-awake (status | start | stop | toggle) [--duration DURATION] [--socket PATH]
        sbar microphone (status | mute | unmute | toggle) [--socket PATH]
+       sbar reminders lists
        sbar reload [--socket PATH]
        sbar stop [--socket PATH]
        sbar --version
@@ -27,6 +28,8 @@ pub enum Invocation {
     Version
     Start { config: str }
     Validate { config: str }
+    /// Prints the lists of reminders, without a running bar.
+    ReminderLists
     Send { request: ipc.message.ControlRequest, socket: str }
 }
 
@@ -38,9 +41,14 @@ pub fn parse_arguments(arguments: [str]) -> Invocation needs { std.sys.Env, std.
         command = arguments[0].clone()
         at = 1
     }
-    let known: Vec<str> = ["start", "validate", "query", "set", "trigger", "subscribe", "pomodoro", "keep-awake", "microphone", "reload", "stop", "help"]
+    let known: Vec<str> = ["start", "validate", "query", "set", "trigger", "subscribe", "pomodoro", "keep-awake", "microphone", "reminders", "reload", "stop", "help"]
     if !known.contains(command) { fail UsageError { message: "Unknown command '$command'." } }
     if command == "help" { return .Help }
+    if command == "reminders" {
+        if arguments.len == 2 && arguments[1] == "lists" { return .ReminderLists }
+        if arguments.len == 2 && (arguments[1] == "--help" || arguments[1] == "-h") { return .Help }
+        fail UsageError { message: "Expected 'reminders lists'." }
+    }
 
     let takes_config = command == "start" || command == "validate"
     let takes_operation = command == "pomodoro" || command == "keep-awake" || command == "microphone"

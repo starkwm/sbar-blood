@@ -31,7 +31,7 @@ pub fn RuntimeEvent.to_json(event: RuntimeEvent) -> std.json.Value {
 /// other items. An item without a provider has none.
 pub fn event_name(item: Item) -> Option<str> {
     match item.kind {
-        .Command | .Plugin | .Disk | .Weather => .Some(item.id.clone())
+        .Command | .Plugin | .Disk | .Weather | .Reminders => .Some(item.id.clone())
         .FrontApplication => .Some("frontApplication")
         .Battery => .Some("battery")
         .Volume => .Some("volume")
@@ -50,6 +50,8 @@ pub fn event_name(item: Item) -> Option<str> {
         .InputSource => .Some("inputSource")
         .Vpn => .Some("vpn")
         .Thermal => .Some("thermal")
+        .Calendar => .Some("calendar")
+        .Mail => .Some("mail")
         .Text | .Datetime | .Countdown | .Divider | .Spacer | .Group | .Popup => .None
     }
 }
@@ -79,6 +81,8 @@ pub fn event_text(item: Item, reading: Reading) -> str needs { Bar } {
             let (upload, up_unit) = format_rate(rate.upload, false)
             return "↓$download $down_unit ↑$upload $up_unit"
         }
+        // Its settings choose what it counts.
+        .Reminders(_) => {}
         .Weather { .. } => if item.settings is .Weather(settings) {
             plain.settings = .Weather(WeatherSettings { fahrenheit: false, ..settings.clone() })
         }

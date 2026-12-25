@@ -1,0 +1,84 @@
+/// How a `calendar` item shows the current or next event, with sbar's default symbols and wording.
+namespace sbar
+
+/// What is known of the calendars, as of `now_ms` milliseconds since 1970.
+@derive(Eq, Show)
+pub struct CalendarState { pub calendar: Calendar, pub now_ms: i64 }
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// When an event next starts or ends.
+pub fn CalendarState.next_change_ms(state: CalendarState) -> Option<i64> {
+    let next: Option<i64> = .None
+    for event in state.calendar.events {
+        for at in [event.start_ms, event.end_ms] {
+            if at > state.now_ms && at < (next ?? std.i64.MAX) { next = .Some(at) }
+        }
+    }
+    next
+}
+
+/// The event to show: one that is on, those with a time before those that last all day, or else the next one.
+priv fn CalendarState.selected(state: CalendarState, settings: CalendarSettings) -> Option<CalendarEvent> {
+    let found: Option<CalendarEvent> = .None
+    let best: i64 = 3
+    for event in state.calendar.events {
+        if event.end_ms <= state.now_ms || event.start_ms >= state.now_ms + settings.days * DAY_MS { continue }
+        if event.all_day && !settings.include_all_day { continue }
+        let rank: i64 = if event.start_ms > state.now_ms { 2 } else if event.all_day { 1 } else { 0 }
+        if found is .Some(other) && (rank > best || (rank == best && event.start_ms >= other.start_ms)) { continue }
+        best = rank
+        found = .Some(event.clone())
+    }
+    found
+}
+
+/// Formats a time of day by `format`, or as the system does when that is empty.
+fn time_of_day(at_ms: i64, format: str) -> str needs { Bar } {
+    Bar.format_date(DateFormat { format: format.clone(), at_ms: .Some(at_ms) })
+}
+
+/// `state` is `.None` until the first read.
+fn present_calendar(item: Item, settings: CalendarSettings, state: Option<CalendarState>, mut fields: Vec<Field>) -> Look needs { Bar } {
+    let event: Option<CalendarEvent> = if state is .Some(known) { known.selected(settings) } else { .None }
+    let now = if state is .Some(known) { known.now_ms } else { 0 }
+    let (status, text): (str, str) = if event is .Some(shown) {
+        let title = shown.title.trim()
+        let name = if title.is_empty() { "Untitled event" } else { title.clone() }
+        let start = time_of_day(shown.start_ms, settings.time_format)
+        let ongoing = shown.start_ms <= now
+        let minutes = if ongoing { 0i64 } else { (shown.start_ms - now + 59_999) / 60_000 }
+        fields.push(Field { name: "title", value: name.clone() })
+        fields.push(Field { name: "calendar", value: shown.calendar.clone() })
+        fields.push(Field { name: "startTime", value: start.clone() })
+        fields.push(Field { name: "endTime", value: time_of_day(shown.end_ms, settings.time_format) })
+        fields.push(Field { name: "minutesUntil", value: "$minutes" })
+        let when = if shown.all_day { "All day" } else if ongoing { "Now" } else { start }
+        (if ongoing { "ongoing" } else { "upcoming" }, "$when $name")
+    } else if state is .Some(known) {
+        match known.calendar.access {
+            .Granted => ("empty", "No events")
+            .Unauthorized => ("unauthorized", "Calendar permission denied")
+            .Unavailable => ("unavailable", "Calendar unavailable")
+        }
+    } else {
+        ("loading", "Loading calendar")
+    }
+    fields.push(Field { name: "status", value: status.clone() })
+    fields.push(flag("allDay", if event is .Some(shown) { shown.all_day } else { false }))
+    fields.push(flag("available", status == "upcoming" || status == "ongoing" || status == "empty"))
+
+    let appearance = status_look(settings.looks, status)
+    let standard = match status {
+        "ongoing" => "calendar.badge.clock"
+        "unauthorized" | "unavailable" => "calendar.badge.exclamationmark"
+        _ => "calendar"
+    }
+    Look {
+        text: text.clone()
+        label: "Calendar, $text"
+        symbol: pick(item, settings.show_symbol, appearance.symbol, standard)
+        tint: appearance.tint.clone()
+        hidden: settings.hide_when_empty && status == "empty"
+    }
+}

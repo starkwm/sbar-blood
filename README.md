@@ -21,7 +21,7 @@ make build
 ./sbar --config example/config.json
 ```
 
-`example/side.json` shows a side bar with styled sections, and `example/plugin.json` a plugin.
+`example/side.json` shows a side bar with styled sections, `example/plugin.json` a plugin, and `example/agenda.json` the calendar, reminders and mail.
 
 In another terminal:
 
@@ -37,7 +37,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 ## What works
 
 - **Bar:** top, bottom, left or right, size, margins, window level, shadow, mouse pass-through, and all, main or selected displays. It stays put during desktop transitions and hides on displays showing a full-screen app.
-- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake`, `privacy`, `inputSource`, `vpn`, `thermal`, `plugin` and nested `group`
+- **Items:** `text`, `datetime`, `frontApplication`, `divider`, `spacer`, `popup`, `command`, `battery`, `volume`, `network`, `cpu`, `memory`, `disk`, `throughput`, `media`, `countdown`, `weather`, `pomodoro`, `spaces`, `bluetooth`, `audioDevice`, `microphone`, `keepAwake`, `privacy`, `inputSource`, `vpn`, `thermal`, `calendar`, `reminders`, `mail`, `plugin` and nested `group`
 - **Text templates:** values, conditional sections and state comparisons in an item's `text`
 - **Spaces:** focused or per-display scope, names and icons, and `{{#workspaces}}` lists
 - **Throughput:** chosen interfaces, bytes or bits, smoothing, and `{{#transfers}}` lists
@@ -51,6 +51,9 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **Input source:** the keyboard's language or layout. A click or an `inputSource` action selects the next one.
 - **VPN:** services registered with macOS, and `{{#services}}` lists
 - **Thermal:** thermal pressure and Low Power Mode, hidden while neither applies
+- **Calendar:** the current or next event. macOS asks for access the first time.
+- **Reminders:** how many tasks are due, overdue and upcoming, and the next one, from every list or chosen ones. `sbar reminders lists` prints the list IDs. macOS asks for access the first time.
+- **Mail:** the unread count of Mail's inboxes, without opening Mail. macOS asks for permission to control Mail the first time.
 - **Overflow:** items that do not fit move into a popover behind a `…` button, lowest priority first
 - **Plugins:** programs that keep running, read a JSON line for each `trigger` and write a JSON line for each change to what they show. One that exits starts again after a growing delay.
 - **Refresh:** `event`, `interval` and `manual` policies, named events and `trigger`
@@ -62,7 +65,7 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - **Clicks:** `primaryAction`, and `secondaryAction` in the right-click menu, with `command`, `url`, `application`, `pomodoro`, `keepAwake`, `microphone` or `inputSource`
 - **Menus:** `pomodoro`, `keepAwake`, `microphone` and `inputSource` items list their controls on a right-click
 - **Front application:** its name, and its icon with `showIcon`
-- **Commands:** `start`, `validate`, `query`, `set`, `trigger`, `subscribe`, `pomodoro`, `keep-awake`, `microphone`, `reload` and `stop`
+- **Commands:** `start`, `validate`, `query`, `set`, `trigger`, `subscribe`, `pomodoro`, `keep-awake`, `microphone`, `reminders lists`, `reload` and `stop`
 
 ## Differences from sbar
 
@@ -71,7 +74,8 @@ Without `--config`, it reads `~/.config/sbar/config.jsonc` or `config.json`, as 
 - `query` returns the configuration as written, without filling in defaults.
 - `query --diagnostics` does not report a click command's exit status.
 - Click commands have no time limit.
-- A `cpu` or `throughput` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
+- A `cpu`, `throughput`, `calendar`, `reminders` or `mail` item with a `manual` or `interval` refresh takes its first reading once one is available, instead of staying unavailable.
+- A `calendar` item changes as soon as an event starts or ends, instead of within a minute.
 - A failed weather request is tried again after a minute, instead of after `pollInterval`. Requests go through `curl`, which does not use the proxy from System Settings.
 - While a right-click menu is open, the bar does not update or answer commands.
 - A `spacer` inside a `group` keeps its minimum width.

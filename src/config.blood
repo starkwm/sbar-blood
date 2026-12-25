@@ -18,7 +18,7 @@ pub fn Position.is_side(position: Position) -> bool { position == .Left || posit
 pub enum Displays { Main, All, Selected }
 
 @derive(Copy, Eq, Show)
-pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal, Plugin }
+pub enum ItemType { Text, Datetime, FrontApplication, Divider, Spacer, Group, Popup, Command, Battery, Volume, Network, Cpu, Memory, Disk, Throughput, Media, Countdown, Weather, Pomodoro, Spaces, Bluetooth, AudioDevice, Microphone, KeepAwake, Privacy, InputSource, Vpn, Thermal, Plugin, Calendar, Reminders, Mail }
 
 @derive(Copy, Eq, Show)
 pub enum Section { Left, Center, Right }
@@ -334,6 +334,35 @@ pub struct SpacesSettings {
     pub show_symbol: bool = true
 }
 
+/// How an item looks while its `status` field has this value.
+@derive(Eq, Show)
+pub struct StatusLook { pub status: str, pub appearance: Appearance }
+
+@derive(Eq, Show)
+pub struct CalendarSettings {
+    /// How far ahead to look.
+    pub days: i64 = 7
+    pub include_all_day: bool = true
+    /// Empty for the system's own.
+    pub time_format: str = ""
+    pub looks: Vec<StatusLook> = []
+    pub show_symbol: bool = true
+    pub hide_when_empty: bool = false
+}
+
+@derive(Eq, Show)
+pub struct RemindersSettings {
+    /// The IDs of the lists to show, or `.None` for all.
+    pub lists: Option<Vec<str>> = .None
+    /// How many days after today are upcoming.
+    pub days: i64 = 7
+    pub include_undated: bool = false
+    pub time_format: str = ""
+    pub looks: Vec<StatusLook> = []
+    pub show_symbol: bool = true
+    pub hide_when_empty: bool = false
+}
+
 /// What only one type of item has, matching its `kind`.
 @derive(Eq, Show)
 pub enum Settings {
@@ -361,6 +390,9 @@ pub enum Settings {
     FrontApplication { show_icon: bool }
     Vpn(VpnSettings)
     Thermal(ThermalSettings)
+    Calendar(CalendarSettings)
+    Reminders(RemindersSettings)
+    Mail { interval_ns: u64 }
 }
 
 @derive(Copy, Eq, Show)
@@ -813,10 +845,13 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
         "vpn" => ItemType.Vpn
         "thermal" => ItemType.Thermal
         "plugin" => ItemType.Plugin
+        "calendar" => ItemType.Calendar
+        "reminders" => ItemType.Reminders
+        "mail" => ItemType.Mail
         _ => fail unsupported("$path.type", "The item type '$type_name'")
     }
     for key in [
-        "yabai", "aerospace", "reminders", "calendar", "mail", "agentActivity",
+        "yabai", "aerospace", "agentActivity",
     ] {
         if child(value, key).is_some() { fail unsupported("$path.$key", "This setting") }
     }
@@ -832,7 +867,7 @@ priv fn decode_item(value: std.json.Value, path: str, section: Section) -> Item 
     for key in [
         "command", "battery", "volume", "network", "cpu", "memory", "disk", "throughput", "media", "countdown", "weather",
         "pomodoro", "spaces", "bluetooth", "audioDevice", "microphone", "keepAwake", "privacy", "inputSource",
-        "vpn", "thermal", "frontApplication", "plugin",
+        "vpn", "thermal", "frontApplication", "plugin", "calendar", "reminders", "mail",
     ] {
         if key != type_name && child(value, key).is_some() { fail invalid(path, "Widget settings must match the item type.") }
     }
@@ -1004,6 +1039,22 @@ priv fn Looks.appearance(looks: Looks, state: str) -> Appearance fails { ConfigE
     Appearance { symbol: looks.symbol(state)?, tint: looks.tint(state)? }
 }
 
+/// The symbols and tints for these values of `status`, and no others. `name` is what errors call them.
+priv fn Looks.statuses(looks: Looks, names: Vec<str>, name: str) -> Vec<StatusLook> fails { ConfigError } {
+    looks.check_symbols(names, "Unknown $name symbol key.")?
+    looks.check_tints(names, "Unknown $name status.")?
+    let found: Vec<StatusLook> = []
+    for status in names { found.push(StatusLook { status: status.clone(), appearance: looks.appearance(status)? }) }
+    found
+}
+
+fn status_look(looks: Vec<StatusLook>, status: str) -> Appearance {
+    for each in looks {
+        if each.status == status { return each.appearance.clone() }
+    }
+    Appearance {}
+}
+
 /// Symbols for `count` levels, or none when the setting is left out.
 priv fn Looks.levels(looks: Looks, key: str, count: u64, reason: str) -> Vec<Symbol> fails { ConfigError } {
     let .Some(list) = child(looks.symbols, key) else { return [] }
@@ -1059,6 +1110,9 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Vpn => ("vpn", ["showName", "showLabel", "labels"])
         .Thermal => ("thermal", [])
         .FrontApplication => ("frontApplication", [])
+        .Calendar => ("calendar", [])
+        .Reminders => ("reminders", [])
+        .Mail => ("mail", [])
         _ => return .None
     }
     let path = "$item_path.$key"
@@ -1100,9 +1154,62 @@ priv fn decode_settings(item: std.json.Value, item_path: str, kind: ItemType) ->
         .Vpn => .Vpn(decode_vpn(value, path)?)
         .Thermal => .Thermal(decode_thermal(value, path)?)
         .Plugin => .Plugin(decode_plugin(value, path)?)
+        .Calendar => .Calendar(decode_calendar(value, path)?)
+        .Reminders => .Reminders(decode_reminders(value, path)?)
+        .Mail => {
+            let seconds = number(value, path, "pollInterval")? ?? 30.0
+            if !(seconds >= 5.0 && seconds < 1.0e9) { fail invalid("$path.pollInterval", "Must be a finite number of at least 5 seconds.") }
+            .Mail { interval_ns: (seconds * 1.0e9).to_u64() }
+        }
         .FrontApplication => .FrontApplication { show_icon: boolean(value, path, "showIcon")? ?? false }
         _ => .Command(decode_command(value, path)?)
     }
+}
+
+priv fn decode_calendar(value: std.json.Value, path: str) -> CalendarSettings fails { ConfigError } {
+    let days = whole(value, path, "lookaheadDays", 1, 30)? ?? 7
+    CalendarSettings {
+        days
+        include_all_day: boolean(value, path, "includeAllDay")? ?? true
+        time_format: decode_time_format(value, path)?
+        looks: decode_looks(value, path)?.statuses(["loading", "upcoming", "ongoing", "empty", "unauthorized", "unavailable"], "calendar")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_empty: boolean(value, path, "hideWhenEmpty")? ?? false
+    }
+}
+
+priv fn decode_reminders(value: std.json.Value, path: str) -> RemindersSettings fails { ConfigError } {
+    let lists: Option<Vec<str>> = .None
+    if child(value, "listIds") is .Some(list) {
+        let .List { items } = list else { fail invalid("$path.listIds", "Expected an array.") }
+        let ids: Vec<str> = []
+        for i in 0..items.len() {
+            let .Some(id) = items[i].as_str() else { fail invalid("$path.listIds[$i]", "Expected a string.") }
+            if id.trim().is_empty() || ids.contains(id) { fail invalid("$path.listIds", LISTS_USE) }
+            ids.push(id)
+        }
+        if ids.is_empty() { fail invalid("$path.listIds", LISTS_USE) }
+        lists = .Some(ids)
+    }
+    let days = whole(value, path, "lookaheadDays", 1, 30)? ?? 7
+    let statuses: Vec<str> = ["loading", "overdue", "dueToday", "upcoming", "undated", "empty", "unauthorized", "unavailable"]
+    RemindersSettings {
+        lists
+        days
+        include_undated: boolean(value, path, "includeUndated")? ?? false
+        time_format: decode_time_format(value, path)?
+        looks: decode_looks(value, path)?.statuses(statuses, "reminders")?
+        show_symbol: boolean(value, path, "showSymbol")? ?? true
+        hide_when_empty: boolean(value, path, "hideWhenEmpty")? ?? false
+    }
+}
+
+priv const LISTS_USE: str = "Use unique, nonblank list IDs, or omit listIds for all lists."
+
+priv fn decode_time_format(value: std.json.Value, path: str) -> str fails { ConfigError } {
+    let .Some(format) = string(value, path, "timeFormat")? else { return "" }
+    if format.trim().is_empty() { fail invalid("$path.timeFormat", "Must not be blank.") }
+    format
 }
 
 priv fn decode_battery(value: std.json.Value, path: str) -> BatterySettings fails { ConfigError } {

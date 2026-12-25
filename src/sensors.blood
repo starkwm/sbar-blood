@@ -70,6 +70,56 @@ pub enum ThermalStatus { Nominal, Fair, Serious, Critical }
 @derive(Copy, Eq, Show)
 pub struct Thermal { pub status: ThermalStatus, pub low_power: bool = false }
 
+/// Whether the calendars, or the reminders, could be read.
+@derive(Copy, Eq, Show)
+pub enum Access { Granted, Unauthorized, Unavailable }
+
+/// Its times are in milliseconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct CalendarEvent {
+    pub title: str
+    pub calendar: str
+    pub start_ms: i64
+    pub end_ms: i64
+    pub all_day: bool = false
+}
+
+/// The events that have yet to end, in no particular order.
+@derive(Eq, Show)
+pub struct Calendar { pub access: Access, pub events: Vec<CalendarEvent> = [] }
+
+@derive(Eq, Show, std.Json)
+pub struct ReminderList { pub id: str, pub title: str }
+
+/// A reminder still to do.
+@derive(Eq, Show, std.Json)
+pub struct Reminder {
+    pub id: str
+    /// The ID of its list.
+    pub list: str
+    pub title: str
+    pub has_due: bool = false
+    /// False for a due date that is not a date.
+    pub valid: bool = false
+    /// Whether it is due at a time rather than on a day.
+    pub timed: bool = false
+    /// When it is due, in seconds since 1970 on a clock in `zone`. An empty zone is wherever the Mac is.
+    pub seconds: i64 = 0
+    pub zone: str = ""
+}
+
+@derive(Eq, Show)
+pub struct Reminders { pub access: Access, pub lists: Vec<ReminderList> = [], pub reminders: Vec<Reminder> = [] }
+
+/// The unread messages in Mail's inboxes, or why they are not known.
+@derive(Copy, Eq, Show)
+pub enum Mail {
+    Unread(i64)
+    Closed
+    Unauthorized
+    Unavailable
+}
+
 /// The kind of network the Mac is using.
 @derive(Copy, Eq, Show)
 pub enum Connection { Wifi, Ethernet, Cellular, Other, Offline }
@@ -91,6 +141,9 @@ pub struct Watched {
     pub input_source: bool = false
     pub vpn: bool = false
     pub thermal: bool = false
+    pub calendar: bool = false
+    pub reminders: bool = false
+    pub mail: bool = false
 }
 
 /// Memory in bytes. `used` is active, wired and compressed memory.
@@ -165,6 +218,20 @@ pub service Sensors {
     fn check_disk(path: str)
     /// Takes a finished check.
     fn next_disk() -> Option<DiskReport>
+    /// Reads the events of the next `days` days in the background, for `next_calendar`. While they are watched
+    /// this happens again whenever they change. The first read asks for access.
+    fn read_calendar(days: i64)
+    /// Takes a finished read.
+    fn next_calendar() -> Option<Calendar>
+    /// The same for the reminders in the lists with these IDs, or in every list.
+    fn read_reminders(lists: Option<Vec<str>>)
+    fn next_reminders() -> Option<Reminders>
+    /// Every list of reminders, as JSON for `sbar reminders lists`. Waits for access if needed.
+    fn reminder_lists() -> str fails { DaemonError }
+    /// Asks Mail for its unread count in the background, unless that is already under way.
+    fn read_mail()
+    /// Takes the answer.
+    fn next_mail() -> Option<Mail>
     /// Takes the oldest change in playback.
     fn next_playback() -> Option<Announcement>
     fn close()
@@ -228,6 +295,11 @@ pub extern service SensorKit {
     fn interfaces(mut out: [u8]) -> i64 = "sbar_interfaces"
     fn check_disk(path: [u8]) = "sbar_disk_check"
     fn next_disk(mut result: DiskResult, mut out: [u8]) -> i32 = "sbar_disk_next"
+    fn read_agenda(kind: i32, wanted: [u8]) = "sbar_agenda_read"
+    fn take_agenda(kind: i32, mut out: [u8]) -> i64 = "sbar_agenda_take"
+    fn reminder_lists(mut out: [u8]) -> i64 = "sbar_reminder_lists"
+    fn read_mail() = "sbar_mail_read"
+    fn next_mail() -> i32 = "sbar_mail_next"
     fn next_playback(mut result: PlaybackResult, mut out: [u8]) -> i32 = "sbar_playback_next"
     fn close() = "sbar_sensors_close"
 }
@@ -236,10 +308,48 @@ priv fn known(percentage: i32) -> Option<i64> { if percentage < 0 { .None } else
 
 priv const TEXT_BYTES: u64 = 16_384
 
-priv fn text_buffer() -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(TEXT_BYTES)
-    for _ in 0..TEXT_BYTES { out.push(0) }
+priv fn text_buffer() -> Vec<u8> { buffer_of(TEXT_BYTES) }
+
+priv fn buffer_of(size: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(size)
+    for _ in 0..size { out.push(0) }
     out
+}
+
+/// Matches the JSON from agenda.m, which leaves the rest out without access.
+@derive(std.Json)
+priv struct AgendaReport {
+    access: str
+    events: Vec<CalendarEvent> = []
+    lists: Vec<ReminderList> = []
+    reminders: Vec<Reminder> = []
+}
+
+priv fn AgendaReport.access(report: AgendaReport) -> Access {
+    match report.access {
+        "granted" => .Granted
+        "unauthorized" => .Unauthorized
+        _ => .Unavailable
+    }
+}
+
+/// Takes a finished read of the calendar (0) or the reminders (1).
+priv fn take_agenda(kind: i32) -> Option<AgendaReport> needs { SensorKit } {
+    let size = TEXT_BYTES
+    loop {
+        let out = buffer_of(size)
+        let length = SensorKit.take_agenda(kind, mut out.items.slice_mut(0, size))
+        if length < 0 { return .None }
+        if length.to_u64() > size {
+            size = length.to_u64()
+            continue
+        }
+        let report = try std.json.decode_bytes<AgendaReport>(out.slice(0, length.to_u64()))
+        return .Some(match move report {
+            .Ok(found) => found
+            .Err(_) => AgendaReport { access: "unavailable" }
+        })
+    }
 }
 
 /// Takes the next `length` bytes, moving `at` past them.
@@ -308,6 +418,9 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         if readings.input_source { wanted += 64 }
         if readings.vpn { wanted += 128 }
         if readings.thermal { wanted += 256 }
+        if readings.calendar { wanted += 512 }
+        if readings.reminders { wanted += 1024 }
+        if readings.mail { wanted += 2048 }
         SensorKit.watch(wanted)
     }
     fn changed() -> bool { SensorKit.changed() != 0 }
@@ -461,6 +574,38 @@ pub layer Sensors.Live: Sensors needs { SensorKit } {
         let resolved = take_text(out, mut at, result.resolved.to_u64())
         let mount = take_text(out, mut at, result.mount.to_u64())
         .Some(DiskReport { path, volume: .Some(DiskVolume { resolved, mount, free: result.free, total: result.total }) })
+    }
+    fn read_calendar(days: i64) { SensorKit.read_agenda(0, std.bytes.of_str("$days")) }
+    fn next_calendar() -> Option<Calendar> {
+        let .Some(report) = take_agenda(0) else { return .None }
+        .Some(Calendar { access: report.access(), events: report.events.clone() })
+    }
+    fn read_reminders(lists: Option<Vec<str>>) { SensorKit.read_agenda(1, std.bytes.of_str(std.json.encode(lists))) }
+    fn next_reminders() -> Option<Reminders> {
+        let .Some(report) = take_agenda(1) else { return .None }
+        .Some(Reminders { access: report.access(), lists: report.lists.clone(), reminders: report.reminders.clone() })
+    }
+    fn reminder_lists() -> str fails { DaemonError } {
+        let size = TEXT_BYTES
+        loop {
+            let out = buffer_of(size)
+            let length = SensorKit.reminder_lists(mut out.items.slice_mut(0, size))
+            if length == -1 { fail DaemonError { message: "Reminders permission denied." } }
+            if length < 0 { fail DaemonError { message: "Reminders unavailable." } }
+            if length.to_u64() <= size { return std.text.from_utf8_lossy(out.slice(0, length.to_u64())) }
+            size = length.to_u64()
+        }
+    }
+    fn read_mail() { SensorKit.read_mail() }
+    fn next_mail() -> Option<Mail> {
+        let answer = SensorKit.next_mail()
+        match answer {
+            -4 => .None
+            -3 => .Some(.Closed)
+            -2 => .Some(.Unauthorized)
+            -1 => .Some(.Unavailable)
+            _ => .Some(.Unread(answer.to_i64()))
+        }
     }
     fn next_playback() -> Option<Announcement> {
         let result = PlaybackResult {}
